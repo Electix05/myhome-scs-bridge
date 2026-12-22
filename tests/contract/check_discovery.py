@@ -42,7 +42,7 @@ MUST_BE_COVERED = {
     "light": {"schema", "brightness", "supported_color_modes", "color_temp_kelvin", "min_kelvin",
               "max_kelvin", "state_topic", "command_topic"},
     "cover": {"position_topic", "set_position_topic", "tilt_command_topic", "tilt_status_topic",
-              "tilt_opened_value", "tilt_closed_value", "payload_stop", "state_opening"},
+              "tilt_min", "tilt_max", "payload_stop", "state_opening"},
     "climate": {"modes", "mode_state_topic", "temperature_command_topic", "action_topic",
                 "fan_modes", "fan_mode_command_topic", "precision", "temp_step"},
     "sensor": {"device_class", "unit_of_measurement", "state_class", "entity_category"},
