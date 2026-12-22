@@ -51,6 +51,10 @@ class TestDiscovery(CoverTestCase):
         payload = self.make(where="23", tilt_time=1.0).discovery()[0][2]
         self.assertEqual(payload["tilt_command_topic"], "myhome/cover/23/tilt/set")
         self.assertEqual(payload["tilt_status_topic"], "myhome/cover/23/tilt")
+        # Deprecated since Home Assistant 2026.12, gone in 2027.7.  100 and 0 are the
+        # defaults of every version, so there is nothing to announce.
+        self.assertNotIn("tilt_opened_value", payload)
+        self.assertNotIn("tilt_closed_value", payload)
 
     def test_unknown_device_class_is_dropped(self):
         with self.assertLogs("myhome_scs_mqtt.app.devices.base", "WARNING"):

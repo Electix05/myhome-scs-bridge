@@ -226,8 +226,6 @@ class Cover(Entity):
                     "tilt_status_topic": self.tilt_topic,
                     "tilt_min": 0,
                     "tilt_max": 100,
-                    "tilt_closed_value": 0,
-                    "tilt_opened_value": 100,
                     "tilt_optimistic": False,
                 }
             )

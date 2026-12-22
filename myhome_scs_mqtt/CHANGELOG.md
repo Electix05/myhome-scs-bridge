@@ -102,6 +102,16 @@ MQTT-Topics ändert sich nichts.
   Antwort), `POST /api/check`. `/api/status` liefert `scan_progress`,
   `/api/frames` je Frame `id`, `section` und `where`.
 
+## 1.24.1
+
+- **Keine Warnung mehr zu Rollläden mit Lamellen.** Home Assistant meldet seit
+  2026.12 für jeden Raffstore (`tilt_time`), dass `tilt_opened_value` und
+  `tilt_closed_value` ab 2027.7 nicht mehr funktionieren. Das Add-on schickt beide
+  nicht mehr mit; sie enthielten nur die Standardwerte 100 und 0. Eine schon
+  protokollierte Warnung verschwindet mit dem nächsten Neustart von Home Assistant.
+  Sonst bleibt alles, wie es war: Bus, MQTT-Topics, Geräte und Optionen arbeiten
+  wie in 1.24.0.
+
 ## 1.24.0
 
 Schutz vor verlorenen Geräten. Home Assistant vergisst eine Entity samt Namen,
