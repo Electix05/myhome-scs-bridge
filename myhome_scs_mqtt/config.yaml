@@ -1,9 +1,10 @@
 name: MyHome SCS Bridge
-version: "1.27.0"
+version: "1.28.0"
 slug: myhome_scs_bridge
 description: >-
-  BTicino/Legrand MyHome SCS via OpenWebNet with Home Assistant MQTT discovery -
-  the rewrite, runs side by side with the MyHome SCS MQTT Bridge
+  BTicino/Legrand MyHome SCS über OpenWebNet in Home Assistant einbinden -
+  per MQTT Discovery, ohne Cloud
+url: https://github.com/Electix05/myhome-scs-bridge
 arch:
   - aarch64
   - amd64
@@ -19,48 +20,41 @@ services:
 # local_ when installed locally, 474ea02f_ from the GitHub repository.
 map:
   - addon_config:rw
+# Only what nearly every installation sets is listed here.  Everything else is
+# optional ("?" in the schema) and has its default in app/settings.py: Home
+# Assistant then shows it under "Show unused optional configuration options"
+# instead of in the main list.  An option that was saved before stays as it is.
 options:
   gateway_host: ""
   gateway_port: 20000
   gateway_password: "12345"
-  gateway_auth: auto
-  mqtt_discovery_prefix: homeassistant
-  mqtt_base_topic: scs_bridge
-  devices_file: /config/devices.yaml
-  instance_id: scs_bridge
   auto_discover: true
   scan_on_start: true
-  scan_zones: 20
-  scan_meters: 8
-  scan_contacts: 20
   poll_interval: 300
-  bus_brake_threshold: 3
-  bus_brake_window: 3.0
-  command_reserve: 1.5
-  dead_after: 3
   log_level: info
 schema:
   gateway_host: str
   gateway_port: port
   gateway_password: password?
-  gateway_auth: list(auto|none|open|hmac)
+  auto_discover: bool
+  scan_on_start: bool
+  poll_interval: int(0,86400)
+  log_level: list(trace|debug|info|warning|error)
+  # For experts - defaults in app/settings.py.
+  gateway_auth: list(auto|none|open|hmac)?
   mqtt_host: str?
   mqtt_port: port?
   mqtt_username: str?
   mqtt_password: password?
-  mqtt_discovery_prefix: str
-  mqtt_base_topic: str
-  devices_file: str
-  instance_id: "match(^[a-z0-9_]{1,32}$)"
+  mqtt_discovery_prefix: str?
+  mqtt_base_topic: str?
+  devices_file: str?
+  instance_id: "match(^[a-z0-9_]{1,32}$)?"
   name_prefix: str?
-  auto_discover: bool
-  scan_on_start: bool
-  scan_zones: int(0,99)
-  scan_meters: int(0,99)
-  scan_contacts: int(0,99)
-  poll_interval: int(0,86400)
-  bus_brake_threshold: int(1,50)
-  bus_brake_window: float(0.5,60)
-  command_reserve: float(0,4)
-  dead_after: int(0,20)
-  log_level: list(trace|debug|info|warning|error)
+  scan_zones: int(0,99)?
+  scan_meters: int(0,99)?
+  scan_contacts: int(0,99)?
+  bus_brake_threshold: int(1,50)?
+  bus_brake_window: float(0.5,60)?
+  command_reserve: float(0,4)?
+  dead_after: int(0,20)?

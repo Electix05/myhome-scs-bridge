@@ -28,7 +28,7 @@ configuration:
     description: Muss zum Discovery-Präfix der MQTT-Integration passen (Standard homeassistant).
   mqtt_base_topic:
     name: Basis-Topic
-    description: Präfix aller Status- und Kommando-Topics dieser Bridge. Nicht auf myhome stellen, solange die MyHome SCS MQTT Bridge läuft – sonst räumen sich beide gegenseitig die Topics weg.
+    description: Präfix aller Status- und Kommando-Topics dieser Bridge (Standard scs_bridge). Unter diesem Präfix räumt das Add-on Topics weg, die es nicht kennt – also nichts wählen, das ein anderes Programm benutzt.
   devices_file:
     name: Gerätedatei
     description: YAML-Datei mit den Gerätedefinitionen. Wird beim ersten Start mit Beispielen angelegt. Zweite Anlage = eigene Datei, z. B. /config/devices_haus2.yaml.

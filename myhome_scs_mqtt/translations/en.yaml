@@ -28,7 +28,7 @@ configuration:
     description: Must match the discovery prefix of the MQTT integration (default homeassistant).
   mqtt_base_topic:
     name: Base topic
-    description: Prefix of all state and command topics of this bridge. Do not set it to myhome while the MyHome SCS MQTT Bridge runs - both would clear each other's topics.
+    description: Prefix of all state and command topics of this bridge (default scs_bridge). The add-on removes topics it does not know below this prefix - so do not pick one another program uses.
   devices_file:
     name: Device file
     description: YAML file with the device definitions. Created with examples on first start. A second installation needs a file of its own, e.g. /config/devices_haus2.yaml.

@@ -5,10 +5,6 @@ Assistant ein – ohne Cloud, ohne Custom-Component. Das Add-on spricht direkt m
 dem Gateway (F461, MH201, F454, F455, MyHOMEServer1 …) und legt die Geräte per
 **MQTT Discovery** an.
 
-Neufassung der *MyHome SCS MQTT Bridge*: eigenes Add-on mit eigenem Slug,
-eigenen Topics (`scs_bridge/…`) und eigenen `unique_id`s – beide können
-nebeneinander laufen.
-
 ## Was unterstützt wird
 
 | MyHome | Home Assistant |
@@ -29,8 +25,7 @@ unbeantwortete Frames.
 
 1. Im App-Store unter Menü ⋮ → *Repositories*
    `https://github.com/Electix05/myhome-scs-bridge` eintragen und das Add-on
-   installieren. Umstieg von einer lokal installierten Fassung und der lokale Weg:
-   Tab **Dokumentation**, Kapitel 1.
+   installieren. Einzelheiten: Tab **Dokumentation**, Kapitel 1.
 2. In der Konfiguration `gateway_host` und `gateway_password` eintragen.
 3. Starten – beim ersten Start scannt das Add-on den Bus selbst.
 

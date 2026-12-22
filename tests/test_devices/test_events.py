@@ -139,7 +139,7 @@ class TestScenario(EventsTestCase):
                                      "scenario_names": {1: "Alles aus"}})
         entities = module.discovery()
         self.assertEqual([payload["name"] for _c, _o, payload in entities],
-                         ["Alles aus", "Scenario 2"])
+                         ["Alles aus", "Szenario 2"])
         self.assertEqual(list(module.subscriptions()),
                          ["myhome/scene/01/scenario/1/set", "myhome/scene/01/scenario/2/set"])
         module.on_command("myhome/scene/01/scenario/2/set", "ON")

@@ -4,7 +4,7 @@ Home-Assistant-App, die eine **BTicino/Legrand-MyHome-SCS-Anlage** über **OpenW
 
 [![Home Assistant compatibility](https://github.com/Electix05/myhome-scs-bridge/actions/workflows/ha-compat.yaml/badge.svg?branch=main)](https://github.com/Electix05/myhome-scs-bridge/actions/workflows/ha-compat.yaml)
 
-Aktuelle Version: 1.27.0. Änderungen stehen im [Changelog](myhome_scs_mqtt/CHANGELOG.md).
+Aktuelle Version: 1.28.0. Änderungen stehen im [Changelog](myhome_scs_mqtt/CHANGELOG.md).
 
 ## Was sie kann
 
@@ -36,7 +36,7 @@ In Home Assistant unter *Einstellungen → Apps → App-Store* → Menü ⋮ →
 https://github.com/Electix05/myhome-scs-bridge
 ```
 
-Danach erscheint die App im Store. Home Assistant baut sie beim Installieren auf dem Gerät und zeigt neue Versionen als Update an. Der Umstieg von einer lokal installierten Fassung, der lokale Weg, alle Optionen und die Fehlersuche stehen in [`DOCS.md`](myhome_scs_mqtt/DOCS.md), Kapitel 1.
+Danach erscheint die App im Store. Home Assistant baut sie beim Installieren auf dem Gerät und zeigt neue Versionen als Update an. Alle Optionen, die Weboberfläche, die Fehlersuche und der lokale Weg für Entwickler stehen in [`DOCS.md`](myhome_scs_mqtt/DOCS.md).
 
 ## Entwicklung
 

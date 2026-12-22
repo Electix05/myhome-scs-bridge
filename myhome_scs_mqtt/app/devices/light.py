@@ -66,8 +66,8 @@ MIN_SENSIBLE_KELVIN = 1000
 MAX_SENSIBLE_KELVIN = 20000
 
 MODEL_DIMMER = "Dimmer"
-MODEL_COLOR = "DALI colour light"
-MODEL_WHITE = "DALI tunable white"
+MODEL_COLOR = "DALI-Farbleuchte"
+MODEL_WHITE = "DALI Tunable White"
 
 
 def pct_to_brightness(percent: int) -> int:
@@ -97,8 +97,8 @@ class Light(Entity):
     component = "light"
     topic_group = "light"
     section = "lights"
-    default_name = "Light"
-    model = "Lighting actuator"
+    default_name = "Licht"
+    model = "Lichtaktor"
 
     def __init__(self, context: Context, config: dict[str, Any]) -> None:
         super().__init__(context, config)
@@ -432,8 +432,8 @@ class Switch(Entity):
     component = "switch"
     topic_group = "switch"
     section = "switches"
-    default_name = "Switch"
-    model = "Actuator"
+    default_name = "Schaltaktor"
+    model = "Schaltaktor"
 
     def __init__(self, context: Context, config: dict[str, Any]) -> None:
         super().__init__(context, config)

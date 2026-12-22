@@ -43,8 +43,8 @@ class BmseSensor(Entity):
     component = "sensor"
     topic_group = "sensor"
     section = "motion_sensors"
-    default_name = "Light management sensor"
-    model = "BMSE light management sensor"
+    default_name = "Melder"
+    model = "BMSE-Melder"
     needs_tick = True
     # A light point may use the same address - both exist side by side.
     exclusive_address = False
@@ -87,12 +87,12 @@ class BmseSensor(Entity):
     def discovery(self) -> list[Discovery]:
         entities: list[Discovery] = []
         if self.with_illuminance:
-            lux = self.base_payload("lux", name="Brightness")
+            lux = self.base_payload("lux", name="Helligkeit")
             lux.update({"state_topic": self.lux_topic, "device_class": "illuminance",
                         "unit_of_measurement": "lx", "state_class": "measurement"})
             entities.append(("sensor", lux["unique_id"], lux))
         if self.with_motion:
-            motion = self.base_payload("motion", name="Motion")
+            motion = self.base_payload("motion", name="Bewegung")
             motion.update({"state_topic": self.motion_topic, "payload_on": "ON",
                            "payload_off": "OFF"})
             if self.device_class:

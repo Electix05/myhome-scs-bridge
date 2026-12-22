@@ -77,7 +77,7 @@ class Climate(Entity):
     topic_group = "climate"
     section = "climate"
     default_name = "Zone"
-    model = "Thermo zone"
+    model = "Heizzone"
 
     def __init__(self, context: Context, config: dict[str, Any]) -> None:
         super().__init__(context, config)

@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.28.0
+
+Auftritt, Optionen, Dokumentation und Sprache. Am Bus, an den MQTT-Topics und an
+den `unique_id`s ändert sich nichts.
+
+- **Icon und Logo** im Store und auf der Info-Seite. Die Beschreibung ist deutsch
+  und sagt, was das Add-on tut; dazu der Link zum Repository.
+- **Weniger Optionen im Tab Konfiguration.** Dort stehen nur noch die sieben, die
+  fast jede Anlage braucht: `gateway_host`, `gateway_port`, `gateway_password`,
+  `auto_discover`, `scan_on_start`, `poll_interval`, `log_level`. Alles andere
+  (MQTT, `instance_id`, Gerätedatei, Umfang des Scans, Bremse, Reserve,
+  `dead_after`, `gateway_auth`) ist ausgeblendet und kommt über den Schalter für
+  ungenutzte optionale Optionen zurück. Die Standardwerte sind dieselben wie
+  bisher. **Nach einem Update ändert sich nichts:** Was schon gespeichert ist,
+  bleibt sichtbar und behält seinen Wert.
+- **Deutsche Namen in Home Assistant.** Bisher gemischt, jetzt durchgehend:
+  *Gateway-Verbindung*, *Leistung*, *Energie*, *Energie heute*, *Helligkeit*,
+  *Bewegung*, *Taste 1*, *Szenario 1*. Ein Gerät ohne eigenen Namen heißt
+  „Licht 12“ statt „Light 12“ (ebenso Rollladen, Schaltaktor, Kontakt, Taster,
+  Melder, Energiezähler, Szenarienmodul), und das Modell in der Geräteinfo ist
+  deutsch. Entity-IDs, Verlauf und Automationen bleiben, sie hängen an der
+  `unique_id`. Ein Name aus der Gerätedatei oder aus Home Assistant bleibt
+  ebenfalls.
+- **Dokumentation neu gegliedert, nur noch für Nutzer:** Installation, Optionen,
+  Weboberfläche, Buslast und Bremse, Bus-Scan, zweite Anlage, Diagnose-Werkzeug,
+  MQTT-Topics, Fehlersuche, Entities entfernen. Der Umstieg vom Vorgänger-Add-on
+  und der Messplan für den Hardware-Test stehen nicht mehr darin.
+- Die Beschreibung von `mqtt_base_topic` nennt den Standard und warnt allgemein
+  vor einem Präfix, das ein anderes Programm benutzt.
+
 ## 1.27.0
 
 - **Rollläden: Öffnen und Schließen werden nicht mehr im Sekundentakt abgefragt.**

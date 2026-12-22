@@ -188,13 +188,39 @@ def identity_lines(registry: Registry, discovery: Discovery) -> list[str]:
     return lines
 
 
+# The names Home Assistant shows for the entities of a device were a mixture of
+# English and German up to 1.27.0; since then they are German throughout.  A
+# name is no identity: Home Assistant keeps entity id, history and every
+# setting by the unique_id.  The baseline itself stays as 1.22.0 wrote it - the
+# names that changed are listed here, and nothing else may differ.
+RENAMED = {
+    "Gateway link": "Gateway-Verbindung",
+    "Power": "Leistung",
+    "Energy": "Energie",
+    "Brightness": "Helligkeit",
+    "Motion": "Bewegung",
+    "Button 1": "Taste 1",
+    "Scenario 1": "Szenario 1",
+}
+
+
+def with_todays_names(line: str) -> str:
+    for old, new in RENAMED.items():
+        line = line.replace(f" name={old} dev=", f" name={new} dev=")
+    return line
+
+
 class TestTheDefaultChangesNothing(unittest.TestCase):
     """The option exists, but nothing may move as long as it is at its default."""
 
     def test_every_id_topic_and_node_is_what_1_22_0_published(self):
         registry, discovery, _publisher = instance()
+        baseline = BASELINE.strip("\n").split("\n")
         self.assertEqual(identity_lines(registry, discovery),
-                         BASELINE.strip("\n").split("\n"))
+                         [with_todays_names(line) for line in baseline])
+        # Every rename really is in the baseline - none of them hides a typo.
+        for old in RENAMED:
+            self.assertTrue(any(f" name={old} dev=" in line for line in baseline), old)
 
     def test_a_whole_discovery_payload_is_unchanged(self):
         registry, _discovery, _publisher = instance()
@@ -414,7 +440,7 @@ class TestNamePrefix(unittest.TestCase):
         self.assertEqual(status.name, "Haus 2 MyHome SCS Bridge")
         # A name the user did not give: the prefix goes in front of that as well.
         plain, _d, _p = instance(name_prefix="Haus 2", devices={"lights": [{"where": "77"}]})
-        self.assertEqual(plain.entities[-1].name, "Haus 2 Light 77")
+        self.assertEqual(plain.entities[-1].name, "Haus 2 Licht 77")
 
     def test_the_device_file_keeps_the_name_without_the_prefix(self):
         # to_config() writes the device file; a stored prefix would grow on

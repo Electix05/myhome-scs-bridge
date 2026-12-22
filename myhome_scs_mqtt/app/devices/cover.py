@@ -103,8 +103,8 @@ class Cover(Entity):
     component = "cover"
     topic_group = "cover"
     section = "covers"
-    default_name = "Cover"
-    model = "Shutter actuator"
+    default_name = "Rollladen"
+    model = "Rollladenaktor"
     needs_tick = True
 
     def __init__(self, context: Context, config: dict[str, Any]) -> None:

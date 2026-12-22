@@ -169,8 +169,8 @@ class Entity:
     component: str = "sensor"
     topic_group: str = "sensor"     # readable second level of the MQTT topic
     section: str = ""               # the devices.yaml section of this entity
-    default_name: str = "MyHome device"
-    model: str = "SCS device"
+    default_name: str = "MyHome-Gerät"
+    model: str = "SCS-Gerät"
     # tick() is called once a second when this is True.
     needs_tick: bool = False
     # False when another entity of the same WHO may legitimately share the

@@ -65,7 +65,7 @@ class TestEntity(unittest.TestCase):
     def test_address_given_as_number_still_becomes_text(self):
         entity = Plain(self.ctx, {"where": 12})
         self.assertEqual(entity.where, "12")
-        self.assertEqual(entity.name, "MyHome device 12")
+        self.assertEqual(entity.name, "MyHome-Gerät 12")
 
     def test_an_entry_without_address_is_refused(self):
         for config in ({}, {"where": ""}, {"where": "  "}, {"where": None}):

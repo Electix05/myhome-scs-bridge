@@ -44,8 +44,8 @@ class EnergyMeter(Entity):
     component = "sensor"
     topic_group = "energy"
     section = "energy"
-    default_name = "Energy meter"
-    model = "Energy meter"
+    default_name = "Energiezähler"
+    model = "Energiezähler"
 
     def __init__(self, context: Context, config: dict[str, Any]) -> None:
         super().__init__(context, config)
@@ -75,17 +75,17 @@ class EnergyMeter(Entity):
         return self.topic_root + "/energy_today"
 
     def discovery(self) -> list[Discovery]:
-        power = self.base_payload("power", name="Power")
+        power = self.base_payload("power", name="Leistung")
         power.update({"state_topic": self.power_topic, "device_class": "power",
                       "unit_of_measurement": "W", "state_class": "measurement"})
         entities: list[Discovery] = [(self.component, power["unique_id"], power)]
         if self.with_total:
-            total = self.base_payload("energy", name="Energy")
+            total = self.base_payload("energy", name="Energie")
             total.update({"state_topic": self.total_topic, "device_class": "energy",
                           "unit_of_measurement": "kWh", "state_class": "total_increasing"})
             entities.append((self.component, total["unique_id"], total))
         if self.with_today:
-            today = self.base_payload("energy_today", name="Energy today")
+            today = self.base_payload("energy_today", name="Energie heute")
             today.update({"state_topic": self.today_topic, "device_class": "energy",
                           "unit_of_measurement": "kWh", "state_class": "total_increasing"})
             entities.append((self.component, today["unique_id"], today))
@@ -136,7 +136,7 @@ class BridgeStatus(Entity):
     who = msg.WHO_GATEWAY
     component = "binary_sensor"
     default_name = "MyHome SCS Bridge"
-    model = "OpenWebNet gateway"
+    model = "OpenWebNet-Gateway"
     # Looks at the bus counters now and then.
     needs_tick = True
 
@@ -185,7 +185,7 @@ class BridgeStatus(Entity):
                 "payload_not_available": "offline"}
 
     def discovery(self) -> list[Discovery]:
-        link = self.base_payload("link", name="Gateway link")
+        link = self.base_payload("link", name="Gateway-Verbindung")
         link.update({"state_topic": self.link_topic, "payload_on": LINK_CONNECTED,
                      "payload_off": LINK_DISCONNECTED, "device_class": "connectivity",
                      "entity_category": "diagnostic"})

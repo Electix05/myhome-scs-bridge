@@ -56,8 +56,8 @@ class DryContact(Entity):
     component = "binary_sensor"
     topic_group = "contact"
     section = "binary_sensors"
-    default_name = "Contact"
-    model = "Dry contact / IR interface"
+    default_name = "Kontakt"
+    model = "Kontakt- / IR-Schnittstelle"
 
     def __init__(self, context: Context, config: dict[str, Any]) -> None:
         super().__init__(context, config)
@@ -142,8 +142,8 @@ class Keypad(Entity):
     component = "event"
     topic_group = "keypad"
     section = "buttons"
-    default_name = "Keypad"
-    model = "CEN / CEN+ keypad"
+    default_name = "Taster"
+    model = "Taster CEN / CEN+"
 
     def __init__(self, context: Context, config: dict[str, Any]) -> None:
         self.kind = str(config.get("kind", KIND_CEN_PLUS)).lower()
@@ -182,7 +182,7 @@ class Keypad(Entity):
     def discovery(self) -> list[Discovery]:
         entities: list[Discovery] = []
         for button in self.buttons:
-            payload = self.base_payload(f"btn{slug(button)}", name=f"Button {button}")
+            payload = self.base_payload(f"btn{slug(button)}", name=f"Taste {button}")
             payload.update({"state_topic": self.button_topic(button),
                             "event_types": EVENT_TYPES, "device_class": "button"})
             entities.append((self.component, payload["unique_id"], payload))
@@ -223,8 +223,8 @@ class Scenario(Entity):
     component = "scene"
     topic_group = "scene"
     section = "scenes"
-    default_name = "Scenario module"
-    model = "Scenario module"
+    default_name = "Szenarienmodul"
+    model = "Szenarienmodul"
 
     def __init__(self, context: Context, config: dict[str, Any]) -> None:
         super().__init__(context, config)
@@ -246,7 +246,7 @@ class Scenario(Entity):
     def discovery(self) -> list[Discovery]:
         entities: list[Discovery] = []
         for scenario in self.scenarios:
-            name = self.names.get(scenario) or f"Scenario {scenario}"
+            name = self.names.get(scenario) or f"Szenario {scenario}"
             payload = self.base_payload(f"scn{slug(scenario)}", name=name)
             payload.update({"command_topic": self.scenario_topic(scenario),
                             "payload_on": "ON"})
