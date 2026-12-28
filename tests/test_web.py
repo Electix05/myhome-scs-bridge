@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 import json
 import logging
 import unittest
@@ -181,6 +182,7 @@ class FakeBridge:
     """Records what the web interface asks for."""
 
     def __init__(self) -> None:
+        self.devices: dict[str, list[dict]] = {"lights": [{"where": "12"}]}
         self.saved: list[dict] = []
         # The revision each save came with; NO_REVISION for the plain form.
         self.revisions: list[object] = []
@@ -199,7 +201,7 @@ class FakeBridge:
         self.status_error: BaseException | None = None
 
     def handlers(self) -> WebHandlers:
-        return WebHandlers(status=self.status, devices=lambda: {"lights": [{"where": "12"}]},
+        return WebHandlers(status=self.status, devices=lambda: self.devices,
                            save_devices=self.save_devices,
                            frames=lambda: [{"frame": "*1*1*12##", "hint": "lights 12",
                                             "time": "12:00:00", "count": 1}],
@@ -209,7 +211,7 @@ class FakeBridge:
                                          "testable": ["lights|12"]},
                            test=self.test,
                            inventory=lambda: {"revision": 7, "new": ["lights|12"],
-                                              "devices": {"lights": [{"where": "12"}]}})
+                                              "devices": self.devices})
 
     def status(self) -> dict:
         if self.status_error is not None:
@@ -416,6 +418,22 @@ class TestPageAndRoutes(ServerTestCase):
         self.assertEqual(json.loads(body), {"revision": 7, "new": ["lights|12"],
                                             "devices": {"lights": [{"where": "12"}]}})
 
+    async def test_a_date_in_the_device_file_does_not_empty_the_page(self):
+        # A field of somebody's own ("montiert: 2024-05-01"): YAML makes it a date,
+        # JSON knows none, and the page came up without a single device.
+        day = datetime.date(2024, 5, 1)
+        for own, shown in ((day, "2024-05-01"), ({day: "Motor"}, {"2024-05-01": "Motor"}),
+                           ([{"am": day}], [{"am": "2024-05-01"}]), (float("nan"), "nan"),
+                           ({1: 1.5, "x": [None, True]}, {"1": 1.5, "x": [None, True]})):
+            with self.subTest(own=own):
+                self.bridge.devices = {"lights": [{"where": "12", "montiert": own}]}
+                for path in ("/api/inventory", "/api/devices"):
+                    status, body = await http(self.port, "GET", path)
+                    self.assertEqual(status, 200)
+                    data = json.loads(body)
+                    lights = data.get("devices", data)["lights"]
+                    self.assertEqual(lights[0]["montiert"], shown)
+
     async def test_states_and_switching_by_hand(self):
         status, body = await http(self.port, "GET", "/api/live")
         self.assertEqual((status, json.loads(body)["states"]), (200, {"lights|12": "an"}))
@@ -460,6 +478,49 @@ class TestPageAndRoutes(ServerTestCase):
         self.assertIn("function showIgnored", body)
         self.assertIn("zurückholen", body)
 
+    async def test_a_row_shows_and_switches_the_address_that_stands_in_it(self):
+        # With a changed address in the field, "Schalten" went on switching the
+        # lamp of the old one.
+        _status, body = await http(self.port, "GET", "/")
+        row = body[body.index("function row("):body.index("function cell(")]
+        self.assertIn("live.dataset.live = key(section, item)", row)
+        self.assertIn("testDevice(section, String(item.where", row)
+        self.assertNotIn("testDevice(section, ORIGIN", body)
+
+    async def test_what_is_added_or_wrong_does_not_hide_behind_the_search(self):
+        _status, body = await http(self.port, "GET", "/")
+        for start, end in (("add.onclick", "body.appendChild(add)"),
+                           ("back.onclick", "chip.appendChild(back)"),
+                           ("function refuseWithProblems", "async function save"),
+                           ("function takeOver", "function togglePause")):
+            with self.subTest(start=start):
+                self.assertIn("endSearch()", body[body.index(start):body.index(end)])
+
+    async def test_an_address_is_taken_over_with_what_the_bus_told_about_it(self):
+        _status, body = await http(self.port, "GET", "/")
+        self.assertIn("...x.extra", body[body.index("function takeOver"):
+                                         body.index("function togglePause")])
+        # ... and not offered as a lamp when it is an actuator of the list.
+        self.assertIn("DATA.switches", body[body.index("const canTakeOver"):
+                                            body.index("function takeOver")])
+
+    async def test_a_second_window_keeps_its_list_of_hidden_addresses_up_to_date(self):
+        # Taken over even with changes of its own; what was allowed again here
+        # is kept apart until it is saved.
+        _status, body = await http(self.port, "GET", "/")
+        sync = body[body.index("async function syncDevices"):body.index("function checkSoon")]
+        self.assertIn("  IGNORED = new Set(inventory.ignored || []);", sync)
+        self.assertIn("ALLOWED.has", body[body.index("function ignoredNow"):
+                                          body.index("function showIgnored")])
+
+    async def test_the_page_names_a_row_by_its_whole_bus_address(self):
+        # The rule exists twice: "key" in the page, "row_key" in the add-on.
+        _status, body = await http(self.port, "GET", "/")
+        rule = body[body.index("const key = "):body.index("const found = ")]
+        for part in ("'pumps'", "item.zone", "|| '0'", "'binary_sensors'", "item.bus_prefix",
+                     "!== '3'"):
+            self.assertIn(part, rule)
+
     async def test_search_phone_layout_and_the_theme_of_home_assistant(self):
         _status, body = await http(self.port, "GET", "/")
         self.assertIn("function applySearch", body)
@@ -486,6 +547,20 @@ class TestPageAndRoutes(ServerTestCase):
         # An answer that was overtaken does not paint over a newer one.
         self.assertIn("run !== checkRun", body)
 
+    async def test_what_another_window_saved_is_not_undone(self):
+        # With unsaved changes of its own the page only took over new devices:
+        # a name changed elsewhere went back to the old one with the next save.
+        _status, body = await http(self.port, "GET", "/")
+        merge = body[body.index("function merge"):body.index("async function syncDevices")]
+        self.assertIn("untouched(mine[at])", merge)
+        # A row that is missing over there stays - unless it was removed there.
+        # Hidden alone is not enough: a restored backup lists a hidden address,
+        # and a row fetched back here is hidden until that is saved.
+        self.assertIn("ignored.has(name) && !theirs.has(name) && !ALLOWED.has(name) && untouched(item)",
+                      merge)
+        save = body[body.index("async function save"):body.index("async function restartAddon")]
+        self.assertIn("cameAs(item, name)", save)
+
     async def test_the_page_shows_the_state_in_tiles(self):
         _status, body = await http(self.port, "GET", "/")
         tiles = body[body.index("function tiles"):body.index("async function refresh")]
@@ -507,6 +582,16 @@ class TestPageAndRoutes(ServerTestCase):
         self.assertIn("übernehmen“", body)
         self.assertIn("function takeOver", body)
         self.assertIn("api/inventory", body)
+
+    async def test_a_line_that_goes_on_counting_shows_up_after_clearing(self):
+        # A frame that repeats counts up its line.  Cleared by the number of
+        # that line, the same button pressed once more showed nothing at all.
+        _status, body = await http(self.port, "GET", "/")
+        clear = body[body.index("function clearFrames"):body.index("function notes")]
+        self.assertIn("count: last.count", clear)
+        frames = body[body.index("function showFrames"):body.index("const frameLabel")]
+        self.assertIn("sinceCleared()", frames)
+        self.assertIn("x.count - cleared.count", body)
 
     async def test_an_empty_or_broken_request_never_empties_the_device_file(self):
         for raw in (b"", b"   ", b"{not json", b"[1, 2]", b"\xff\xfe"):
@@ -630,6 +715,15 @@ class TestBusMonitor(unittest.TestCase):
         self.assertEqual(frames[2]["hint"], "lights 33  (neu)")
         self.assertEqual(frames[2]["time"], "12:00:00")
 
+    def test_a_repeated_frame_shows_when_it_came_last(self):
+        # Press a button, look at the page, press again: the line has to say now.
+        times = iter(["12:00:00", "12:00:07", "12:00:09"])
+        monitor = BusMonitor(lambda _section, _where: True, now=lambda: next(times))
+        for raw in ("*25*21#1*22##", "*25*21#1*22##", "*1*1*12##"):
+            monitor.record(msg.parse(raw))
+        self.assertEqual([(f["time"], f["count"]) for f in monitor.frames()],
+                         [("12:00:07", 2), ("12:00:09", 1)])
+
     def test_the_monitor_is_bounded_and_hands_out_copies(self):
         monitor = self.make(size=3)
         for where in range(10, 20):
@@ -637,7 +731,29 @@ class TestBusMonitor(unittest.TestCase):
         frames = monitor.frames()
         self.assertEqual([f["frame"] for f in frames], ["*1*1*17##", "*1*1*18##", "*1*1*19##"])
         frames[0]["count"] = 99
-        self.assertEqual(monitor.frames()[0]["count"], 1)
+        frames[0]["extra"]["kind"] = "cen"
+        self.assertEqual((monitor.frames()[0]["count"], monitor.frames()[0]["extra"]), (1, {}))
+
+    def test_a_frame_tells_what_kind_of_device_it_came_from(self):
+        # Without it a CEN keypad taken over from the monitor became a CEN+
+        # one: it stood in the list and stayed mute.
+        monitor = self.make()
+        for raw in ("*15*1*77##", "*25*21#1*22##", "*1*5*33##", "*1*1*34##", "*#1*1010*6*120##"):
+            monitor.record(msg.parse(raw))
+        self.assertEqual([f["extra"] for f in monitor.frames()],
+                         [{"kind": "cen"}, {"kind": "cen_plus"}, {"dimmer": True}, {}, {}])
+
+    def test_the_numbers_go_on_after_a_restart(self):
+        # "Leeren" hides everything up to a number.  Counted from one again,
+        # all that came after a restart of the add-on looked older than that.
+        def started_at(seconds: float) -> BusMonitor:
+            return BusMonitor(lambda _section, _where: True, clock=lambda: seconds)
+
+        before, after = started_at(1000.0), started_at(1010.0)
+        for number in range(400):
+            before.record(msg.parse(f"*1*{number % 2}*12##"))
+        after.record(msg.parse("*1*1*12##"))
+        self.assertGreater(after.frames()[0]["id"], before.frames()[-1]["id"])
 
 
 if __name__ == "__main__":

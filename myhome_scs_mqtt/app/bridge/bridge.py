@@ -13,7 +13,7 @@ import logging
 import os
 import secrets
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from .. import __version__
 from ..devices.base import Context, Entity
@@ -21,6 +21,7 @@ from ..devices.sensors import BridgeStatus
 from ..mqtt import MqttClient, collect_retained
 from ..own import messages as msg
 from ..own.gateway import BusPacing, Gateway, RepeatLimiter
+from ..own.session import Impulse, Outcome
 from ..scan import ScanOptions, build_plan, classify, plan_size, render_devices_yaml
 from ..settings import (
     DEFAULT_INSTANCE_ID, Settings, atomic_write_text, load_devices, write_device_file,
@@ -30,7 +31,7 @@ from ..web.server import WebError, WebHandlers, WebServer, frame_problem, reques
 from .background import BackgroundTasks
 from .check import check_devices
 from .discovery import Collector, Discovery
-from .live import TESTABLE, device_key, state_text
+from .live import TESTABLE, device_key, row_key, state_text
 from .registry import (
     FACTORIES, MAX_IGNORED, Registry, load_discovered, load_ignored, save_discovered,
     save_ignored,
@@ -101,10 +102,14 @@ class Bridge:
             availability_topic=self.availability_topic,
             publish=self._publish,
             send=self._send_frame,
+            ask=self._ask_frame,
+            send_impulse=self._send_impulse,
+            send_now=self._send_now,
             bridge_id=settings.instance_id,
             name_prefix=settings.name_prefix,
             rediscover=self._rediscover,
             queue_depth=self._queue_depth,
+            commands_waiting=self._commands_waiting,
             call_later=self._call_later,
             bridge_availability=self.bridge_topic,
             dead_after=settings.dead_after,
@@ -239,11 +244,14 @@ class Bridge:
 
         await self.mqtt.start()
         self.discovery.publish_all()
-        if self.inventory_complete:
-            await self.discovery.purge_stale()
-        else:
+        stored = await self.discovery.take_stock()
+        if stored is not None:
+            self._recall(stored)
+        if not self.inventory_complete:
             _LOGGER.warning("Not every device could be read - nothing is removed from "
                             "the broker until the device file is fixed")
+        elif stored is not None:
+            await self.discovery.purge_stale(stored=stored)
         self.mqtt.publish(self.availability_topic, UNAVAILABLE, retain=True, qos=1)
         self.status.publish_state()
 
@@ -253,6 +261,14 @@ class Bridge:
         # (QoS 0) would be lost on a client that is not connected yet.
         await self.gateway.start()
         await self.background.run()
+
+    def _recall(self, stored: Mapping[str, str]) -> None:
+        """Hand every device what the last run left behind in the broker."""
+        for entity in self.registry.entities:
+            try:
+                entity.recall(stored)
+            except Exception:  # noqa: BLE001 - one broken entity must not stop the start
+                _LOGGER.exception("%s cannot go on from its last state", entity.name)
 
     async def stop(self) -> None:
         """Shut down: tasks, offline, gateway sessions, MQTT."""
@@ -295,8 +311,20 @@ class Bridge:
     def _send_frame(self, frame: str) -> None:
         self.background.queue_frame(frame)
 
+    def _ask_frame(self, frame: str) -> None:
+        self.background.queue_frame(frame, countable=False)
+
+    def _send_impulse(self, frame: str, impulse: Impulse, done: Outcome) -> None:
+        self.background.queue_impulse(frame, impulse, done)
+
+    def _send_now(self, frame: str, done: Outcome) -> None:
+        self.background.send_now(frame, done)
+
     def _queue_depth(self) -> int:
         return self.background.queue_depth()
+
+    def _commands_waiting(self) -> int:
+        return self.background.commands_waiting()
 
     @staticmethod
     def _call_later(delay: float, callback: Callable[[], None]) -> asyncio.TimerHandle:
@@ -355,7 +383,7 @@ class Bridge:
             _LOGGER.info("No devices known yet - starting an initial bus scan")
             self.trigger_scan()
         else:
-            self.background.start_refresh()
+            self.background.start_refresh(again=True)
 
     def _on_homeassistant_online(self) -> None:
         """Home Assistant restarted: announce everything again."""
@@ -387,8 +415,12 @@ class Bridge:
         classified = classify(message)
         if classified is None:
             return None
-        if f"{classified.section}|{classified.where}" in self.ignored:
-            # Somebody took this address off the list on purpose.
+        # Somebody took this address off the list on purpose.  A plain actuator
+        # speaks like a lamp: removed as the one it must not return as the other.
+        names = {row_key(classified.section, {"where": classified.where})}
+        if classified.section == "lights":
+            names.add(row_key("switches", {"where": classified.where}))
+        if names & self.ignored:
             return None
         entity = self.registry.auto_create(classified)
         if entity is None:
@@ -505,7 +537,8 @@ class Bridge:
             if not self.registry.is_remembered(entity):
                 continue
             items = sections.setdefault(entity.section, [])
-            if not any(str(item.get("where")) == entity.where for item in items):
+            found = device_key(entity)
+            if not any(row_key(entity.section, item) == found for item in items):
                 items.append(entity.to_config())
         for items in sections.values():
             items.sort(key=lambda item: str(item.get("where", "")))
@@ -605,7 +638,7 @@ class Bridge:
                                 for section, items in sections.items() if items}
         if ignored is not None:
             # An address that is in the list again is no longer ignored.
-            listed = {f"{section}|{item.get('where')}"
+            listed = {row_key(section, item)
                       for section, items in sections.items() for item in items}
             self.ignored = set(ignored[:MAX_IGNORED]) - listed
             await asyncio.to_thread(save_ignored, self.ignored_file, set(self.ignored))

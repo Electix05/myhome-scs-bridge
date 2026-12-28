@@ -466,7 +466,7 @@ class TestTheBridgeWiresItUp(unittest.TestCase):
 
     def test_the_option_reaches_the_entities_and_the_discovery(self):
         bridge = Bridge(self.settings(name_prefix="Haus 2"), mqtt_factory=StubMqtt,
-                        collect=lambda *_args: [])
+                        collect=lambda *_args: {})
         self.assertEqual(bridge.context.bridge_id, "haus2")
         self.assertEqual(bridge.context.name_prefix, "Haus 2")
         self.assertEqual(bridge.discovery.node, "haus2")
@@ -477,7 +477,7 @@ class TestTheBridgeWiresItUp(unittest.TestCase):
     def test_the_default_instance_is_wired_exactly_as_before(self):
         bridge = Bridge(self.settings(instance_id=DEFAULT_INSTANCE_ID,
                                       base_topic=DEFAULT_BASE_TOPIC),
-                        mqtt_factory=StubMqtt, collect=lambda *_args: [])
+                        mqtt_factory=StubMqtt, collect=lambda *_args: {})
         self.assertEqual(bridge.context.bridge_id, "scs_bridge")
         self.assertEqual(bridge.context.name_prefix, "")
         self.assertEqual(bridge.status.object_id, "scs_bridge")
@@ -488,7 +488,7 @@ class TestTheBridgeWiresItUp(unittest.TestCase):
         would go to whichever installation that tab happens to be."""
         def label(**overrides) -> str:
             bridge = Bridge(self.settings(**overrides), mqtt_factory=StubMqtt,
-                            collect=lambda *_args: [])
+                            collect=lambda *_args: {})
             self.assertEqual(bridge.web_status()["instance"], bridge.instance_label())
             return bridge.instance_label()
 

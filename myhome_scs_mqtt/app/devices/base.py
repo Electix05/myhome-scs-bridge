@@ -11,12 +11,13 @@ import logging
 import re
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Protocol
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Protocol
 
 from .. import __version__
 
 if TYPE_CHECKING:
     from ..own.messages import OwnMessage
+    from ..own.session import Impulse, Outcome
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -73,6 +74,13 @@ class Context:
     publish: Callable[..., None]
     # Queue a frame for the bus.
     send: Callable[[str], None]
+    # ... and a question whose refusal does not count against its address (see
+    # Entity.ask); without it such a question goes the way of every frame.
+    ask: Callable[[str], None] | None = None
+    # ... and the start of a motor impulse, whose stop is due a moment later.
+    send_impulse: Callable[[str, Impulse, Outcome], None] | None = None
+    # ... and that stop, past everything that waits.
+    send_now: Callable[[str, Outcome], None] | None = None
     # Identity of this instance of the add-on (option "instance_id"): prefix of
     # every unique_id and object_id, and the node level of the discovery topics.
     # One Home Assistant may run the add-on several times, one instance per
@@ -85,6 +93,8 @@ class Context:
     rediscover: Callable[[Entity], None] = _no_rediscover
     # How many frames are still queued for the bus - lets entities hold back.
     queue_depth: Callable[[], int] = _no_queue
+    # ... and how many of them are commands: one of ours may be among them.
+    commands_waiting: Callable[[], int] = _no_queue
     # Run a callback after a delay; the returned handle's cancel() drops it
     # again - a slat impulse that has been overtaken must not fire its stop
     # into the next command.
@@ -141,6 +151,15 @@ def device_class(component: str, value: object, name: str = "") -> str:
     return ""
 
 
+def option(config: Mapping[str, Any], key: str, default: str) -> str:
+    """A value of the device file as text.
+
+    A key with nothing behind it ("who:") is as good as none.
+    """
+    value = config.get(key)
+    return default if value is None else str(value).strip() or default
+
+
 def slug(value: object) -> str:
     """Make an OpenWebNet address safe for MQTT topics and entity ids.
 
@@ -186,7 +205,7 @@ class Entity:
         if where is None or str(where).strip() == "":
             raise ValueError(f"{type(self).__name__} needs a 'where' address")
         # A few entity types (switches, sensors) can be bound to another WHO.
-        self.who = str(config.get("who", self.who))
+        self.who = option(config, "who", self.who)
         # Addresses stay text: "04" is not the number 4.
         self.where = str(where).strip()
         self.key = slug(self.where)
@@ -353,6 +372,15 @@ class Entity:
         """Entities to announce.  Subclasses must implement this."""
         raise NotImplementedError
 
+    def later_ids(self) -> Iterable[tuple[str, str]]:
+        """``(component, object_id)`` of what :meth:`discovery` leaves out for now.
+
+        Some entities are only announced once the device has shown that it has
+        them.  Right after a start it has not yet - and what the last run
+        announced is no leftover for the clean-up to remove.
+        """
+        return ()
+
     def to_config(self) -> dict[str, Any]:
         """This entity as a devices.yaml entry.
 
@@ -398,6 +426,12 @@ class Entity:
     def on_own(self, message: OwnMessage) -> None:
         """Handle an OpenWebNet frame that carries our WHO/WHERE."""
 
+    def recall(self, stored: Mapping[str, str]) -> None:
+        """Go on from what the last run left in the broker (topic -> payload).
+
+        Called once at the start, before the gateway is connected.
+        """
+
     def tick(self) -> None:
         """Called once a second when ``needs_tick`` is set."""
 
@@ -405,13 +439,47 @@ class Entity:
         """Publish the current state."""
 
     def republish(self) -> None:
-        """Publish everything again, e.g. after Home Assistant restarted."""
-        self.publish_state()
+        """Publish everything again, e.g. after Home Assistant restarted.
+
+        Not before anything was heard, though: until then "off" is only the
+        value this entity was created with, and it would take the place of the
+        state the broker still holds from the last run.
+        """
+        if self.heard:
+            self.publish_state()
 
     # -------------------------------------------------------------- helpers
 
     def send(self, frame: str) -> None:
         self.ctx.send(frame)
+
+    def ask(self, frame: str) -> None:
+        """Send on our own account: a question outside of the refresh round, or
+        the next step of a position somebody has ordered.
+
+        A busy gateway refuses in rows.  Of an address that has just reported
+        in, such a refusal says nothing, so it does not count towards silencing
+        it - the refresh round does, and what a person sends.
+        """
+        (self.ctx.ask or self.ctx.send)(frame)
+
+    def send_impulse(self, frame: str, impulse: Impulse, done: Outcome) -> None:
+        """Start a motor that has to stop a moment after this has gone out.
+
+        The stop is up to the caller: send_now().
+        """
+        if self.ctx.send_impulse is not None:
+            self.ctx.send_impulse(frame, impulse, done)
+        else:
+            self.send(frame)
+            impulse.begun()
+
+    def send_now(self, frame: str, done: Outcome) -> None:
+        """Send the stop of an impulse, past everything that waits."""
+        if self.ctx.send_now is not None:
+            self.ctx.send_now(frame, done)
+        else:
+            self.send(frame)
 
     def publish(self, topic: str, payload: str, retain: bool = True) -> None:
         self.ctx.publish(topic, payload, retain=retain)

@@ -29,7 +29,7 @@ import logging
 from typing import Any
 
 from ..own import messages as msg
-from .base import Context, Discovery, Entity, device_class, is_number
+from .base import Context, Discovery, Entity, device_class, is_number, option
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -111,7 +111,7 @@ class Light(Entity):
         # One checkbox, and it means percent steps.  Older device files that
         # still carry the separate flag are read all the same.
         self.dimmer100 = self.dimmer
-        self.dimmer_speed = str(config.get("dimmer_speed", DEFAULT_DIMMER_SPEED))
+        self.dimmer_speed = option(config, "dimmer_speed", DEFAULT_DIMMER_SPEED)
         self.min_kelvin = kelvin_option(config.get("min_kelvin"),
                                         DEFAULT_MIN_KELVIN, self.name)
         self.max_kelvin = kelvin_option(config.get("max_kelvin"),

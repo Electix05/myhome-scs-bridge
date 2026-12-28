@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Mapping
 from typing import Any
 
 from ..own import messages as msg
@@ -71,6 +72,14 @@ EXTRA_FAN = "fan"
 EXTRA_HUMIDITY = "humidity"
 
 
+def _as_temperature(payload: str) -> float | None:
+    try:
+        value = float(payload)
+    except ValueError:
+        return None
+    return value if math.isfinite(value) else None
+
+
 class Climate(Entity):
     who = msg.WHO_THERMO
     component = "climate"
@@ -103,6 +112,7 @@ class Climate(Entity):
         self.fan_setting: str | None = None     # what the thermostat is set to
         self.fan_stage: str | None = None       # what the actuator actually runs
         self._extras_seen: set[str] = set()
+        self._had_a_fan = False                 # in the last run, see recall()
         self.setpoint = float(config.get("default_setpoint", 20))
         self.mode = MODE_HEAT if MODE_HEAT in self.modes else self.modes[-1]
         self.season = MODE_HEAT if MODE_HEAT in modes else MODE_COOL
@@ -162,7 +172,7 @@ class Climate(Entity):
         """The fan comes from the configuration or from what the zone reports."""
         if self.has_fan is not None:
             return self.has_fan
-        return EXTRA_FAN in self._extras_seen
+        return EXTRA_FAN in self._extras_seen or self._had_a_fan
 
     def discovery(self) -> list[Discovery]:
         payload = self.base_payload()
@@ -216,6 +226,11 @@ class Climate(Entity):
             entities.append(("sensor", fan["unique_id"], fan))
         return entities
 
+    def later_ids(self) -> tuple[tuple[str, str], ...]:
+        # A fan switched off by hand does not come any more.
+        extras = [EXTRA_HUMIDITY] + ([EXTRA_FAN] if self.has_fan is None else [])
+        return tuple(("sensor", f"{self.object_id}_{extra}") for extra in extras)
+
     def subscriptions(self) -> tuple[str, ...]:
         return (self.mode_topic + "/set", self.setpoint_topic + "/set",
                 self.fan_mode_topic + "/set")
@@ -246,6 +261,36 @@ class Climate(Entity):
             frames.append(msg.dimension_request(self.who, self.zone, DIM_HUMIDITY))
         return tuple(frames)
 
+    def recall(self, stored: Mapping[str, str]) -> None:
+        """Go on from what the last run left behind.
+
+        The first thing a zone tells is its temperature, and nothing else.
+        Together with the values it was created with, that made "heating to
+        20 degrees" of every zone that is switched off, after every restart.
+        """
+        mode = stored.get(self.mode_topic)
+        if mode in self.modes:
+            self.mode = mode
+            if mode in (MODE_HEAT, MODE_COOL):
+                self.season = mode
+        setpoint = _as_temperature(stored.get(self.setpoint_topic, ""))
+        if setpoint is not None:
+            self.setpoint = setpoint
+        action = stored.get(self.action_topic)
+        if action in (ACTION_OFF, ACTION_IDLE, ACTION_HEATING, ACTION_COOLING):
+            self.action = action
+        announcement = (f"{self.ctx.discovery_prefix}/sensor/{self.ctx.bridge_id}/"
+                        f"{self.object_id}_{EXTRA_FAN}/config")
+        if self.has_fan is None and announcement in stored:
+            # Do not take the control away until the zone answers.
+            self._had_a_fan = True
+            self.ctx.rediscover(self)
+        fan = stored.get(self.fan_topic)
+        if self.fan_available and fan in FAN_VALUES:
+            # The value alone does not make a fan: with the device deleted in
+            # Home Assistant - there is a new thermostat maybe - it is still there.
+            self.fan_setting = fan
+
     # --------------------------------------------------------------- MQTT in
 
     def on_command(self, topic: str, payload: str) -> None:
@@ -255,11 +300,8 @@ class Climate(Entity):
         elif topic == self.mode_topic + "/set":
             self._set_mode(payload.lower())
         elif topic == self.setpoint_topic + "/set":
-            try:
-                temperature = float(payload)
-            except ValueError:
-                temperature = math.nan
-            if not math.isfinite(temperature):
+            temperature = _as_temperature(payload)
+            if temperature is None:
                 _LOGGER.warning("%s: not a temperature: %s", self.name, payload)
                 return
             self._set_setpoint(temperature)
@@ -459,7 +501,7 @@ class ThermoActuator(Entity):
     def __init__(self, context: Context, config: dict[str, Any]) -> None:
         super().__init__(context, config)
         self.actuator = self.where
-        self.zone = str(config.get("zone", CENTRAL_UNIT)).strip() or CENTRAL_UNIT
+        self.zone = str(config.get("zone") or CENTRAL_UNIT).strip() or CENTRAL_UNIT
         self.bus_where = f"{self.zone}#{self.actuator}"
         self.object_id = f"{context.bridge_id}_{self.who}_{slug(self.bus_where)}_pump"
         if self.zone != CENTRAL_UNIT:

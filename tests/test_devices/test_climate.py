@@ -212,6 +212,100 @@ class TestFanConfig(ClimateTestCase):
         self.assertFalse(self.zone(luefter=False).to_config()["luefter"])
 
 
+class TestWhatTheLastRunLeft(ClimateTestCase):
+    """The add-on restarts, and the first thing a zone tells is its temperature."""
+
+    ANNOUNCED = {"homeassistant/sensor/scs_bridge/scs_bridge_4_8_fan/config": "{}"}
+
+    def stored(self, **values: str) -> dict[str, str]:
+        return {f"myhome/climate/8/{suffix}": payload for suffix, payload in values.items()}
+
+    def shown(self) -> dict[str, str | None]:
+        return {suffix: self.last(suffix)
+                for suffix in ("mode", "setpoint", "action", "temperature")}
+
+    def test_a_zone_that_is_off_stays_off(self):
+        # It used to be "heating to 20 degrees" until the zone said more.
+        zone = self.zone()
+        zone.recall(self.stored(mode="off", setpoint="22.5", action="off"))
+        zone.republish()
+        self.assertEqual(self.rec.published, [], "nothing was heard yet")
+        zone.on_own(frame("*#4*8*0*0243##"))
+        self.assertEqual(self.shown(), {"mode": "off", "setpoint": "22.5", "action": "off",
+                                        "temperature": "24.3"})
+
+    def test_what_the_zone_says_counts(self):
+        zone = self.zone()
+        zone.recall(self.stored(mode="off", setpoint="22.5", action="off"))
+        for raw in ("*#4*8*14*0210*3##", "*4*110*8##", "*#4*8*19*0*1##"):
+            zone.on_own(frame(raw))
+        self.assertEqual((self.last("mode"), self.last("setpoint"), self.last("action")),
+                         ("heat", "21.0", "heating"))
+
+    def test_switched_on_it_goes_back_to_its_own_setpoint(self):
+        zone = self.zone()
+        zone.recall(self.stored(mode="off", setpoint="22.5"))
+        zone.on_command("myhome/climate/8/mode/set", "heat")
+        self.assertIn("*#4*8*#14*0225*3##", self.rec.sent)
+        self.assertEqual((self.last("mode"), self.last("setpoint")), ("heat", "22.5"))
+
+    def test_cooling_goes_on_as_cooling(self):
+        zone = self.zone(heizen=True, kuehlen=True)
+        zone.recall(self.stored(mode="cool", setpoint="25.0", action="idle"))
+        zone.on_own(frame("*#4*8#1*20*1##"))
+        self.assertEqual((self.last("mode"), self.last("action")), ("cool", "cooling"))
+
+    def test_what_makes_no_sense_is_left_alone(self):
+        zone = self.zone()
+        # No cooling in this zone (any more), and leftovers of somebody else.
+        zone.recall(self.stored(mode="cool", setpoint="nan", action="defrosting", fan="turbo")
+                    | self.ANNOUNCED)
+        zone.on_own(frame("*#4*8*0*0243##"))
+        self.assertEqual(self.shown(), {"mode": "heat", "setpoint": "20.0", "action": "idle",
+                                        "temperature": "24.3"})
+        self.assertEqual((self.last("fan"), self.last("fan_mode")), (None, "auto"))
+
+    def test_the_fan_control_does_not_go_away(self):
+        zone = self.zone()
+        self.assertIn("scs_bridge_4_8_fan", [found[1] for found in zone.later_ids()])
+        zone.recall(self.stored(fan="2") | self.ANNOUNCED)
+        self.assertIn("fan_modes", zone.discovery()[0][2])
+        self.assertEqual(self.rec.rediscovered, [zone])
+        zone.on_own(frame("*#4*8*0*0243##"))
+        self.assertEqual((self.last("fan"), self.last("fan_mode")), ("2", "2"))
+
+    def test_whether_it_still_has_a_fan_the_zone_has_to_say(self):
+        # Until then the question is one whose refusal is an answer, and a save
+        # of the device list does not write the fan down for good.
+        zone = self.zone()
+        zone.recall(self.stored(fan="2") | self.ANNOUNCED)
+        self.assertIn("*#4*8*11##", zone.probe_frames())
+        self.assertNotIn("luefter", zone.to_config())
+        zone.on_own(frame("*#4*8*11*3##"))
+        self.assertNotIn("*#4*8*11##", zone.probe_frames())
+        self.assertTrue(zone.to_config()["luefter"])
+        self.assertEqual((self.last("fan"), self.last("fan_mode")), ("3", "3"))
+
+    def test_deleted_in_home_assistant_the_fan_stays_away(self):
+        # DOCS.md 3.2, a new thermostat: only what still exists comes back.
+        # Home Assistant takes the announcements away, not the values.
+        zone = self.zone()
+        zone.recall(self.stored(fan="2"))
+        self.assertNotIn("fan_modes", zone.discovery()[0][2])
+        self.assertEqual((zone.fan_setting, self.rec.rediscovered), (None, []))
+
+    def test_a_fan_from_the_device_file_needs_no_second_announcement(self):
+        zone = self.zone(luefter=True)
+        zone.recall(self.stored(fan="3"))
+        self.assertEqual((zone.fan_setting, self.rec.rediscovered), ("3", []))
+
+    def test_a_fan_switched_off_by_hand_does_not_come_back(self):
+        zone = self.zone(luefter=False)
+        zone.recall(self.stored(fan="2") | self.ANNOUNCED)
+        self.assertNotIn("fan_modes", zone.discovery()[0][2])
+        self.assertIsNone(zone.fan_setting)
+
+
 class TestThermoActuator(ClimateTestCase):
     def test_the_pump_hangs_on_the_central_unit(self):
         pump = ThermoActuator(self.ctx, {"where": "3", "name": "Pumpe"})
@@ -220,6 +314,14 @@ class TestThermoActuator(ClimateTestCase):
         self.assertEqual(pump.poll_frames(), ("*#4*0#3*20##",))
         self.assertEqual(pump.discovery()[0][2]["device_class"], "running")
         self.assertEqual(pump.object_id, "scs_bridge_4_0_3_pump")
+
+    def test_an_empty_zone_is_the_central_unit(self):
+        # "zone:" with nothing behind it became the address "None#3".
+        for zone in (None, "", " ", 0, "0"):
+            with self.subTest(zone=zone):
+                pump = ThermoActuator(self.ctx, {"where": "3", "zone": zone})
+                self.assertEqual((pump.bus_where, pump.object_id, pump.to_config()["zone"]),
+                                 ("0#3", "scs_bridge_4_0_3_pump", "0"))
 
     def test_nothing_is_claimed_before_the_first_report(self):
         pump = ThermoActuator(self.ctx, {"where": "3"})

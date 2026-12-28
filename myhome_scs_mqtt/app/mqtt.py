@@ -71,15 +71,15 @@ def mqtt_client_id(instance_id: str, role: str = "", hostname: str | None = None
 
 
 def collect_retained(config: MqttConfig, patterns: Iterable[str],
-                     seconds: float = 3.0) -> list[str] | None:
-    """List the retained topics under the given patterns.
+                     seconds: float = 3.0) -> dict[str, str] | None:
+    """What the broker holds under the given patterns: topic -> payload.
 
     Blocking - run it in a worker thread.  Uses a connection of its own:
     subscribing to a wildcard on the main client would make the broker deliver
     every command twice.  Returns None when the broker could not be asked.
     """
     patterns = list(patterns)
-    found: set[str] = set()
+    found: dict[str, str] = {}
     lock = threading.Lock()
     subscribed = threading.Event()
     failed = threading.Event()
@@ -112,7 +112,7 @@ def collect_retained(config: MqttConfig, patterns: Iterable[str],
         with lock:
             last_activity = time.monotonic()
             if message.retain and message.payload:
-                found.add(message.topic)
+                found[message.topic] = message.payload.decode("utf-8", errors="replace")
 
     client.on_connect = on_connect
     client.on_subscribe = on_subscribe
@@ -143,7 +143,7 @@ def collect_retained(config: MqttConfig, patterns: Iterable[str],
             _LOGGER.warning("Cannot take stock of the broker: no answer within %.0fs", seconds)
         return None
     with lock:
-        return sorted(found)
+        return dict(sorted(found.items()))
 
 
 class MqttClient:

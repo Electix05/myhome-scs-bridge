@@ -115,6 +115,14 @@ class TestCommands(LightTestCase):
         lamp.on_command(lamp.command_topic, '{"state": "ON", "brightness": 128}')
         self.assertEqual(self.rec.sent, ["*#1*12*#1*150*255##"])
 
+    def test_the_dimmer_speed(self):
+        for speed, sent in ((10, "10"), (0, "0"), (None, "255")):
+            with self.subTest(speed=speed):
+                self.rec.clear()
+                lamp = Light(self.ctx, {"where": "12", "dimmer": True, "dimmer_speed": speed})
+                lamp.on_command(lamp.command_topic, '{"state": "ON", "brightness": 128}')
+                self.assertEqual(self.rec.sent, [f"*#1*12*#1*150*{sent}##"])
+
     def test_classic_dimmer_uses_ten_steps(self):
         lamp = Light(self.ctx, {"where": "44"})
         lamp.on_own(frame("*1*5*44##"))            # learned: a 10-step dimmer
@@ -378,6 +386,16 @@ class TestSwitch(LightTestCase):
         self.assertEqual(self.rec.sent, ["*9*1*1##", "*9*0*1##"])
         self.assertEqual(switch.poll_frames(), ("*#9*1##",))
         self.assertEqual(switch.to_config()["who"], 9)
+
+    def test_an_empty_who_is_the_usual_one(self):
+        # "who:" with nothing behind it used to send *None*1*14##.
+        for who in (None, "", " "):
+            with self.subTest(who=who):
+                switch = Switch(self.ctx, {"where": "14", "who": who})
+                self.assertEqual((switch.poll_frames(), switch.object_id),
+                                 (("*#1*14##",), "scs_bridge_1_14"))
+        self.assertEqual(Switch(self.ctx, {"where": "14", "who": 0}).poll_frames(),
+                         ("*#0*14##",))
 
     def test_a_switch_never_turns_into_a_dimmer(self):
         switch = Switch(self.ctx, {"where": "12"})

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 from myhome_scs_mqtt.app.bridge import registry as registry_module
-from myhome_scs_mqtt.app.bridge.live import TESTABLE, device_key, state_text
+from myhome_scs_mqtt.app.bridge.live import TESTABLE, device_key, row_key, state_text
 from myhome_scs_mqtt.app.bridge.registry import FACTORIES, load_ignored, save_ignored
 
 from .helpers import Recorder, frame
@@ -51,6 +51,8 @@ class TestStateText(unittest.TestCase):
         self.assertEqual(state_text(reporting), "offen · 40 %")
         # While it travels the number is where it started from - not shown.
         self.assertEqual(state_text(heard(reporting, "*2*2*22##")), "schließt")
+        # "Stopped" says nothing about where: no guess is shown.
+        self.assertEqual(state_text(heard(make("covers", where="23"), "*2*0*23##")), "")
 
     def test_heating_meters_and_sensors(self):
         zone = heard(make("climate", where="2"), "*#4*2*0*0215##")
@@ -79,6 +81,26 @@ class TestStateText(unittest.TestCase):
         # A zone written "#2" is saved - and shown - as "2".
         self.assertEqual(device_key(make("climate", where="#2")), "climate|2")
         self.assertEqual(device_key(make("lights", where="0211")), "lights|0211")
+
+    def test_the_key_tells_devices_of_the_same_number_apart(self):
+        # All of these are written "1"; the rest of the bus address decides.
+        self.assertEqual(device_key(make("pumps", where="1", zone="8")), "pumps|8#1")
+        self.assertEqual(device_key(make("pumps", where="1", zone="9")), "pumps|9#1")
+        self.assertEqual(device_key(make("pumps", where="1")), "pumps|0#1")
+        self.assertEqual(device_key(make("binary_sensors", where="1")), "binary_sensors|1")
+        self.assertEqual(device_key(make("binary_sensors", where="1", bus_prefix="4")),
+                         "binary_sensors|4#1")
+
+    def test_a_row_that_was_not_saved_yet_is_named_by_the_same_rule(self):
+        self.assertEqual(row_key("lights", {"where": "12"}), "lights|12")
+        self.assertEqual(row_key("lights", {}), "lights|")
+        for zone in ({}, {"zone": ""}, {"zone": "0"}, {"zone": 0}):
+            with self.subTest(zone=zone):
+                self.assertEqual(row_key("pumps", dict(zone, where="3")), "pumps|0#3")
+        self.assertEqual(row_key("binary_sensors", {"where": "1", "bus_prefix": "3"}),
+                         "binary_sensors|1")
+        self.assertEqual(row_key("binary_sensors", {"where": "1", "bus_prefix": 4}),
+                         "binary_sensors|4#1")
 
     def test_only_what_merely_switches_can_be_switched_by_hand(self):
         self.assertEqual(sorted(TESTABLE), ["lights", "switches"])

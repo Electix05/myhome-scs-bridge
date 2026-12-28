@@ -133,6 +133,16 @@ class TestWhatIsFound(unittest.TestCase):
         self.assertEqual(found({"motion_sensors": [{"where": "12", "off_delay": -1}]}),
                          [("motion_sensors", 0, "off_delay")])
 
+    def test_a_no_in_a_number_field_is_no_fault(self):
+        # Written by hand, "tilt_time: no" reads as "none" - and always worked.
+        # The page called it a fault, showed an empty field and refused to save.
+        self.assertEqual(found({"covers": [{"where": "21", "tilt_time": False},
+                                           {"where": "22", "travel_time": False}],
+                                "motion_sensors": [{"where": "12", "motion_poll": False}]}), [])
+        # "yes" is no number of seconds, though.
+        self.assertEqual(found({"covers": [{"where": "21", "travel_time": True}]}),
+                         [("covers", 0, "travel_time")])
+
     def test_lists_zones_and_who(self):
         self.assertEqual(found({"buttons": [{"where": "22", "buttons": [1, "oben"]}]}),
                          [("buttons", 0, "buttons")])

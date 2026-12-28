@@ -57,6 +57,8 @@ class FakeGateway:
         self.silent_frames: set[str] = set()
         # frame -> frames the gateway answers with before the ACK
         self.responses: dict[str, list[str]] = {}
+        # How long it takes to answer.
+        self.delay = 0.0
         self.max_sessions: int | None = None
         self.refuse_sessions = False
         self.answers_on_event_session = False
@@ -149,13 +151,18 @@ class FakeGateway:
             self.timeline.append((asyncio.get_running_loop().time(), frame))
             if frame in self.silent_frames:
                 continue
+            if self.delay:
+                await asyncio.sleep(self.delay)
+            if frame in self.nack_frames:           # refused: nothing comes of it
+                writer.write(msg.NACK.encode())
+                await writer.drain()
+                continue
             for answer in self.responses.get(frame, ()):
                 if self.answers_on_event_session:
                     await self.emit(answer)
                 else:
                     writer.write(answer.encode())
-            reply = msg.NACK if frame in self.nack_frames else msg.ACK
-            writer.write(reply.encode())
+            writer.write(msg.ACK.encode())
             await writer.drain()
 
     async def _authenticate(self, client: _Client, writer: asyncio.StreamWriter) -> bool:

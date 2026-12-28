@@ -15,9 +15,9 @@ SCS-Bus ──► Gateway (F461, MH201, F454, F455, MyHOMEServer1 …)
 
 ## 1. Installation
 
-Voraussetzungen: Home Assistant mit Supervisor (in der Regel Home Assistant OS), das
-Add-on **Mosquitto broker** mit der **MQTT**-Integration, ein OpenWebNet-Gateway im
-Netzwerk und ein Gerät mit `amd64` oder `aarch64`.
+Voraussetzungen: Home Assistant mit Supervisor (in der Regel Home Assistant OS),
+das Add-on **Mosquitto broker** mit der **MQTT**-Integration, ein
+OpenWebNet-Gateway im Netzwerk und ein Gerät mit `amd64` oder `aarch64`.
 
 ### 1.1 Über das Repository
 
@@ -34,7 +34,7 @@ Netzwerk und ein Gerät mit `amd64` oder `aarch64`.
 5. Tab **Konfiguration**: mindestens `gateway_host` (IP des Gateways, z. B.
    `192.0.2.10`) und `gateway_password` eintragen, speichern.
 6. **Starten** und den Tab **Protokoll** öffnen. Erwartet werden u. a.
-   `MyHome SCS Bridge 1.28.0 starting`, `MQTT connected` und
+   `MyHome SCS Bridge 1.28.1 starting`, `MQTT connected` und
    `gateway link is up`.
 
 Bleibt `gateway_host` leer, beendet sich das Add-on sofort mit
@@ -49,8 +49,9 @@ Add-on `474ea02f_myhome_scs_bridge`; seine Gerätedatei liegt auf dem Host in
 - **Geräte:** Das Add-on startet mit einer leeren Gerätedatei und scannt den Bus
   beim ersten Start selbst (`scan_on_start`). Was es findet, erscheint in Home
   Assistant und in der Weboberfläche (Kapitel 3) mit dem Kennzeichen „neu“. Dort
-  Namen vergeben und speichern. Taster und Szenario-Module findet ein Scan nicht –
-  sie melden sich erst beim Drücken.
+  Namen vergeben und speichern. Taster findet ein Scan nicht – sie melden sich
+  erst beim Drücken. Szenario-Module legt das Add-on nicht selbst an: Taste
+  drücken, die Adresse im Bus-Mitschnitt ablesen und das Gerät von Hand eintragen.
 - **Sitzungen am Gateway:** Das Add-on hält zwei Sitzungen. Ein **MH201 nimmt
   höchstens vier** an – läuft daneben noch ein anderes Programm mit zwei
   Sitzungen, ist er voll, und MyHOME_Suite kommt nicht mehr hinein. Die fünfte
@@ -141,12 +142,15 @@ Verbindungen über Home Assistants Ingress an.
   Gerät mit dem Kennzeichen **neu** wurde am Bus gefunden und steht noch nicht in
   der Gerätedatei. Das **Suchfeld** neben den Knöpfen zeigt nur die Zeilen, deren
   Name oder Adresse passt.
-- **Zustand je Gerät** – neben dem Namen steht, was das Gerät gerade tut (`an ·
-  40 %`, `öffnet`, `21.5 °C · Soll 20.0 °C`, `850 W`, `stillgelegt`). Ein Strich
-  heißt: Von dieser Adresse kam noch nichts über den Bus. Bei Lichtern und
-  Schaltaktoren schaltet **Schalten** das Gerät um – so zeigt sich, welche Lampe
-  an einer Adresse hängt. Rollläden und Heizzonen haben den Knopf bewusst nicht.
-  Der Befehl geht denselben Weg wie einer aus Home Assistant.
+- **Zustand je Gerät** – neben dem Namen steht, was das Gerät gerade tut
+  (`an · 40 %`, `öffnet`, `21.5 °C · Soll 20.0 °C`, `850 W`, `stillgelegt`). Ein
+  Strich heißt: Es ist kein Zustand bekannt. Taster und Szenario-Module haben
+  keinen, dort steht er immer. Ein Rollladenaktor, der seine Position nicht
+  meldet, behält den Strich bis zur ersten Fahrt: Im Stand sagt er nur, dass er
+  steht, nicht ob offen oder zu. Bei Lichtern und Schaltaktoren schaltet
+  **Schalten** das Gerät um – so zeigt sich, welche Lampe an einer Adresse hängt.
+  Rollläden und Heizzonen haben den Knopf bewusst nicht. Der Befehl geht denselben
+  Weg wie einer aus Home Assistant.
 - **Entfernte Adressen bleiben weg** – eine gelöschte Zeile käme sonst wieder,
   sobald sich die Adresse am Bus meldet (`auto_discover`). Mit dem Speichern merkt
   sich das Add-on die entfernten Adressen und legt sie nicht mehr an, auch nicht
@@ -171,16 +175,16 @@ Verbindungen über Home Assistants Ingress an.
 - **Bus scannen / Gründlich scannen** – die Kachel **Bus-Scan** zeigt den
   Fortschritt, die Knöpfe sind solange gesperrt, und neu gefundene Geräte
   erscheinen von selbst in der Liste.
-- **Bus-Mitschnitt** mit Uhrzeit, Wiederholungen und der Geräteart samt Adresse;
-  darüber ein Feld, um einen Frame von Hand zu senden. Angenommen wird genau ein
-  Frame aus Ziffern, `*` und `#`; die Antwort des Gateways (angenommen,
-  abgelehnt, keine Antwort) erscheint als Meldung. Eine Ablehnung von Hand zählt
-  nicht für die Bremse. **Filtern** zeigt nur Zeilen mit einer Adresse, einem
-  Frame oder einer Geräteart, **Anhalten** lässt die Liste stehen, **Leeren**
-  räumt sie ab. Die Liste steht auch still, solange darin gescrollt oder Text
-  markiert ist. Steht eine Adresse noch nicht in der Geräteliste (bei
-  abgeschalteter Geräteerkennung oder nach dem Löschen einer Zeile), holt
-  **+ übernehmen** sie dorthin.
+- **Bus-Mitschnitt** mit Uhrzeit (bei Wiederholungen die letzte), Zahl der
+  Wiederholungen und der Geräteart samt Adresse; darüber ein Feld, um einen Frame
+  von Hand zu senden. Angenommen wird genau ein Frame aus Ziffern, `*` und `#`;
+  die Antwort des Gateways (angenommen, abgelehnt, keine Antwort) erscheint als
+  Meldung. Eine Ablehnung von Hand zählt nicht für die Bremse. **Filtern** zeigt
+  nur Zeilen mit einer Adresse, einem Frame oder einer Geräteart, **Anhalten**
+  lässt die Liste stehen, **Leeren** räumt sie ab. Die Liste steht auch still,
+  solange darin gescrollt oder Text markiert ist. Steht eine Adresse noch nicht in
+  der Geräteliste (bei abgeschalteter Geräteerkennung oder nach dem Löschen einer
+  Zeile), holt **+ übernehmen** sie dorthin.
 - **Auf dem Handy** wird aus jeder Tabellenzeile eine kleine Karte mit
   beschrifteten Feldern. **Hell oder dunkel** richtet sich nach dem Thema von Home
   Assistant; außerhalb von Home Assistant nach dem Betriebssystem.
@@ -219,8 +223,8 @@ In der Zeile der Leuchte gibt es fünf Felder:
   einen Wert außerhalb, wird er auf den Bereich gezogen.
 - **Einschalten samt Farbe:** Eine ausgeschaltete Leuchte ignoriert einen
   Farbbefehl und geht davon *nicht* an. Das Add-on schickt deshalb zuerst den
-  Einschaltbefehl (oder die Helligkeit) und danach die Farbe – zwei Frames im
-  normalen Bustempo, also rund 0,2 s auseinander.
+  Einschaltbefehl (oder die Helligkeit) und danach die Farbe – zwei Frames direkt
+  nacheinander, der zweite, sobald das Gateway den ersten quittiert hat.
 - **Nach einem Neustart** fragt das Add-on Farbe und Weißtemperatur einmal ab,
   bis die Leuchte geantwortet hat. Danach kommt jede Änderung von selbst über
   den Bus; im Ruhebetrieb entsteht keine zusätzliche Last.
@@ -272,12 +276,22 @@ Geräte trifft, die wirklich weg sollen, gelten seit 1.24.0 vier Regeln:
 3. **Die Seite speichert keinen veralteten Stand.** Findet das Add-on ein Gerät,
    während die Seite offen ist, lädt sie es nach. Ein Speichern von einem älteren
    Stand wird abgelehnt; die Seite ergänzt die neuen Geräte und meldet „Nichts
-   gespeichert – bitte prüfen und noch einmal speichern“.
+   gespeichert – bitte prüfen und noch einmal speichern“. Ebenso übernimmt sie,
+   was in einem zweiten Fenster gespeichert wurde. Zeilen, an denen hier noch
+   etwas offen ist, bleiben dabei, wie sie sind.
 4. **Die ersetzte Gerätedatei bleibt liegen.** Neben der Gerätedatei stehen nach
    dem Speichern `devices.yaml.bak` (der Stand davor) und
    `devices.yaml.manual.bak` (der letzte von Hand geschriebene Stand, mit allen
    Kommentaren). Zurückholen: Add-on stoppen, die Sicherung über die Gerätedatei
    kopieren, starten.
+
+**Luftfeuchtigkeit und Lüfter** einer Heizzone meldet das Add-on erst an, wenn die
+Zone sie geliefert hat. Nach einem Neustart bleiben beide bis dahin mit dem
+letzten Wert stehen. Wird ein Thermostat gegen einen ohne Feuchtefühler oder ohne
+Lüfter getauscht, bleibt der alte Sensor deshalb stehen: In Home Assistant unter
+MQTT das Gerät der Zone löschen und das Add-on neu starten – es kommt nur wieder,
+was es noch gibt. Ist in der Geräteliste bei dieser Zone **Lüfter** angehakt, dort
+auch das Häkchen entfernen und speichern.
 
 ## 4. Buslast und Bremse
 
@@ -310,14 +324,41 @@ Abfragen, Keepalive und den Bus-Scan gleichermaßen:
   laufen weiter.
 - Die Antworten des Bus-Scans kennt das Add-on nicht einzeln – der Scan wartet
   auf dieselbe Grenze und Bremse, bewegt die Bremse aber nicht selbst.
-- Unabhängig davon lassen Rollläden Positionsabfragen aus, solange mehr als
-  vier Frames in der Warteschlange stehen.
+- Unabhängig davon lassen Rollläden den Kontrollblick während einer Fahrt aus,
+  solange mehr als vier Frames in der Warteschlange stehen. Dieselbe Frage steht
+  nie zweimal darin.
+- **Befehle überholen wartende Fragen.** Halten viele Rollläden zugleich an,
+  fragt das Add-on ebenso oft nach der Position. Ein Lichtschalter, der in diesem
+  Augenblick gedrückt wird, kommt trotzdem als Nächstes dran.
 - **Öffnen und Schließen werden nicht im Sekundentakt verfolgt.** Während der
   Fahrt steht in Home Assistant „öffnet“ bzw. „schließt“, die Position bleibt bis
-  zum Halt die alte. Bleibt der Motor stehen, holt das Add-on die Position mit
-  **einer** Abfrage. Kommt die Stopp-Meldung nicht an, sieht es alle 30 Sekunden
-  einmal nach. Nur eine Zwischenstellung, die das Add-on selbst anfahren muss
-  (Regelkreis), fragt weiter jede Sekunde – ohne das träfe sie das Ziel nicht.
+  zum Halt die alte – aus den Endlagen heraus 99 % bzw. 1 %, denn bei 100 % und 0
+  % sperrt Home Assistant den Pfeil, mit dem man umkehren will. Bleibt der Motor
+  stehen, holt das Add-on die Position mit **einer** Abfrage. Lehnt das Gateway
+  sie ab, fragt es noch viermal, mit Pausen von 3, 6, 12 und 24 Sekunden; so
+  lange, zusammen knapp eine Minute, bleibt „öffnet“ bzw. „schließt“ stehen. Kommt
+  die Stopp-Meldung nicht an, sieht es alle 30 Sekunden einmal nach; einen Aktor,
+  der seine Position nicht meldet, hält es nach drei Minuten für angekommen. Nur
+  eine Zwischenstellung, die das Add-on selbst anfahren muss (Regelkreis), fragt
+  weiter jede Sekunde – ohne das träfe sie das Ziel nicht. Ab etwa fünf solchen
+  Fahrten zugleich reichen fünf Frames pro Sekunde dafür nicht mehr ganz: Der Halt
+  liegt dann 5 bis 15 Prozent daneben, bei schnellen Motoren (volle Fahrt in
+  höchstens 15 Sekunden) auch 20 und mehr. Hält jemand den Rollladen unterwegs an
+  oder schickt ihn zurück, hört es nach wenigen Sekunden auf. Einen Aktor mit
+  eingetragener Fahrzeit (`travel_time`) fährt das Add-on nach der Uhr, ganz ohne
+  zu fragen.
+- **Lamellen warten, bis der Raffstore steht.** Für sie gibt es am Bus keinen
+  eigenen Befehl, nur einen kurzen Motorimpuls, und der würde eine laufende Fahrt
+  beenden. Eine Szene mit Höhe und Lamellen stellt deshalb zuerst die Höhe ein.
+  Die Lamellen folgen gut zwei Sekunden nach dem Halt: Auch ein Aktor, der nur die
+  Richtung wechselt, hält dazwischen kurz an.
+- **Der Stopp eines Lamellen-Impulses überholt alles, was wartet.** Von seiner
+  Dauer hängt der Winkel ab; sie zählt von dem Augenblick an, in dem der Impuls
+  hinausgeht. Lehnt das Gateway den Impuls oder den Stopp ab, wiederholt ihn das
+  Add-on bis zu fünfmal, innerhalb von gut sechs Sekunden, den Stopp danach noch
+  bis zu dreimal: Ohne ihn liefe der Raffstore bis in die Endlage. Als Einziger
+  wartet dieser Stopp nicht auf die Obergrenze: Er ist dort schon mit dem Impuls
+  abgerechnet.
 
 ### 4.1 Takt der Abfragerunde
 
@@ -330,20 +371,24 @@ Wie viele Abfragen eine Runde hat, hängt am Gerätetyp (aus dem Code gezählt):
 
 | Gerät | Frames je Runde |
 |---|---|
-| Licht/Dimmer | 1 (in der ersten Runde 2) |
+| Licht | 1 (in der ersten Runde 2) |
+| Dimmer | 2 (farbige Leuchten bis zur ersten Antwort 3 bis 4) |
+| Rollladen mit Positionsmeldung | 1 |
 | Rollladen ohne Positionsmeldung | 2 |
 | Heizzone | 6 (Status, Temperatur, Sollwert, Ventile, zwei Sonden) |
 | Melder | 2 (Lux, Präsenz) |
 | Energiezähler | 2 bis 4 |
-| Kontakt/Taster | 0 bis 1 |
+| Kontakt | 1 (0, solange weder Schließer noch Öffner angehakt ist) |
+| Taster, Szenario-Modul | 0 |
 
-Zwei Beispiele: **40 Geräte** (18 Lichter, 9 Rollläden, 5 Zonen, 1 Melder,
-7 Kontakte) ergeben **68 Abfragen** – bei `poll_interval: 300` also ein Frame
-alle 2,2 s, rund 27 Frames pro Minute. **200 Geräte** ergeben **365 Abfragen**;
-bei 300 s wäre der Takt rechnerisch 0,41 s und damit schneller als erlaubt –
-dann greift die Untergrenze von 0,5 s, die Runde dauert 3 Minuten und im
-Protokoll steht ein Hinweis. Für so eine Anlage besser `poll_interval: 900`:
-Takt 1,2 s, Runde 7,5 Minuten, etwa 25 Frames pro Minute im Mittel.
+Zwei Beispiele: **40 Geräte** (18 Lichter ohne Dimmer, 9 Rollläden ohne
+Positionsmeldung, 5 Zonen, 1 Melder, 7 Taster) ergeben **68 Abfragen** – bei
+`poll_interval: 300` also ein Frame alle 2,2 s, rund 27 Frames pro Minute. **200
+Geräte** ergeben **365 Abfragen**; bei 300 s wäre der Takt rechnerisch 0,41 s und
+damit schneller als erlaubt – dann greift die Untergrenze von 0,5 s, die Runde
+dauert 3 Minuten und im Protokoll steht ein Hinweis. Für so eine Anlage besser
+`poll_interval: 900`: Takt 1,2 s, Runde 7,5 Minuten, etwa 25 Frames pro Minute im
+Mittel.
 
 ### 4.2 Stillgelegte Adressen
 
@@ -354,12 +399,17 @@ sie nicht mehr ab:
   vorerst nicht mehr abgefragt` (Stufe warning).
 - In Home Assistant wird das Gerät **nicht verfügbar** (eigenes Topic
   `<basis>/<typ>/<adresse>/reachable`, retained).
-- In der Weboberfläche steht in der Kachel **Geräte** `1 stillgelegt: lights 12342`.
+- In der Weboberfläche steht in der Kachel **Geräte**
+  `1 stillgelegt: lights 12342`.
 - Alle zehn Minuten geht **eine** Abfrage raus. Antwortet die Adresse – oder
   meldet sie sich von selbst über den Bus –, ist sie sofort wieder normal
   (`… antwortet wieder`, Stufe info).
 - **Befehle aus Home Assistant gehen immer raus.** Nur das regelmäßige Abfragen
   ruht; so lässt sich ein korrigierter Eintrag sofort ausprobieren.
+- **Fragen an einen Rollladen während und nach einer Fahrt zählen nicht mit.**
+  Halten zwanzig zugleich an und das Gateway ist gerade überlastet, lehnt es
+  reihenweise ab – das sagt nichts über die einzelne Adresse. Ebenso wenig zählen
+  die Wiederholungen eines Lamellen-Impulses.
 
 Das ist der Normalfall für einen Tippfehler in der Gerätedatei oder ein
 ausgebautes Gerät. Zeigt die Kachel ein Gerät, das es wirklich gibt, dann
@@ -402,9 +452,9 @@ are out of date`.
   **Abgelehnte Frames** und **Unbeantwortete Frames** (Zähler seit dem Start,
   höchstens alle 5 Sekunden aktualisiert).
 
-Mit `log_level: debug` steht zu jedem Frame die Wartezeit im Protokoll, mit `trace`
-zusätzlich jeder gesendete und empfangene Frame auf die Millisekunde. Das Protokoll
-wird damit schnell lang – danach wieder auf `info` stellen.
+Mit `log_level: debug` steht zu jedem Frame die Wartezeit im Protokoll, mit
+`trace` zusätzlich jeder gesendete und empfangene Frame auf die Millisekunde. Das
+Protokoll wird damit schnell lang – danach wieder auf `info` stellen.
 
 | Zeile | Stufe | Bedeutung |
 |---|---|---|
@@ -424,8 +474,9 @@ Der Scan fragt den Bus aktiv ab und sendet ausschließlich Status- und
 Dimensionsabfragen – er schaltet nichts. Auslösen: automatisch beim ersten
 Start ohne bekannte Geräte, über die Knöpfe **Bus scannen** / **Bus gründlich
 scannen** am Gerät *MyHome SCS Bridge* oder in der Weboberfläche. Neben der
-Gerätedatei entsteht `scan_result.yaml` als fertige Vorlage. Taster und
-Szenario-Module findet ein Scan nicht – sie melden sich erst beim Drücken.
+Gerätedatei entsteht `scan_result.yaml` als fertige Vorlage. Taster findet ein
+Scan nicht – sie melden sich erst beim Drücken; Szenario-Module müssen von Hand
+eingetragen werden (Kapitel 1.2).
 
 ## 6. Zweite Anlage: Add-on mehrfach installieren
 
@@ -541,7 +592,7 @@ Befehle nur auf den `…/set`-Topics. Unter `scs_bridge/bridge/` liegen `lwt`
 (läuft das Add-on?), `availability` (steht die Gateway-Verbindung?), `link`,
 `scan`, `devices` (Verzeichnis aller Geräte), `refused` und `unanswered`.
 Tastendrücke sind nie retained und haben eine konstante Nutzlast; Zustände sind
-retained.
+retained, außer der Bewegung eines Melders.
 
 ## 9. Fehlersuche
 
@@ -557,6 +608,8 @@ retained.
 | `web interface: refused a request from …` | ein Zugriff kam nicht über Home Assistants Ingress |
 | `Not every device could be read - nothing is removed from the broker` | ein Eintrag der Gerätedatei ließ sich nicht lesen; was genau, steht in den Zeilen davor und rot in der Weboberfläche (Kapitel 3.2) |
 | `… devices … are no longer in the device file or the discovery memory` | so viele Geräte auf einmal entfernt das Add-on nicht ungefragt – Ursache prüfen oder in der Weboberfläche bestätigen (Kapitel 3.2) |
+| Jemand hält einen Rollladen am Wandtaster an, und er fährt gleich darauf weiter | Bei einer Szene für das ganze Haus stehen die Befehle einige Sekunden in der Warteschlange. Wer in dieser Zeit stoppt, beendet nur die laufende Fahrt, der Befehl wird danach trotzdem ausgeführt. Noch einmal stoppen, sobald der Rollladen wieder fährt: Dieser Stopp gilt |
+| Eine Automation gibt gleich nach dem Zentraltaster mehreren Rollläden eine Position, und die meisten fahren trotzdem ganz zu | Der Zentraltaster startet alle zugleich, ihre Startmeldungen kommen aber nacheinander an. Trifft eine erst nach dem Positionsbefehl ein, hat der Taster das letzte Wort. In der Automation zwei bis drei Sekunden warten (ab etwa 20 Rollläden mindestens drei) und erst dann die Position geben. Aktoren, die den Befehl nur quittieren, fahren auch dann erst ganz zu und danach auf die Position |
 | Entities „nicht verfügbar“ | Add-on läuft nicht oder die Gateway-Verbindung steht nicht (Diagnose-Entity *Gateway-Verbindung*) |
 
 ## 10. Entities wieder entfernen

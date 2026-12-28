@@ -8,6 +8,7 @@ import unittest
 
 from myhome_scs_mqtt.app.own import gateway as gateway_module, messages as msg
 from myhome_scs_mqtt.app.own.gateway import BusPacing, Gateway, RepeatLimiter
+from myhome_scs_mqtt.app.own.session import Impulse
 
 from .fake_gateway import FakeGateway
 from .helpers import FakeClock, wait_until
@@ -118,6 +119,37 @@ class TestHardCeiling(PacingTestCase):
             with self.subTest(**kwargs):
                 with self.assertRaises(ValueError):
                     BusPacing(**kwargs)
+
+
+class TestAnImpulsePaysForItsStop(PacingTestCase):
+    """The stop cannot wait for the bus limit, and the limit holds all the same."""
+
+    async def test_start_and_stop_are_two_frames(self):
+        pacing = self.make()
+        for _ in range(5):
+            await pacing.take(frames=2)
+            await pacing.take(frames=0)
+        self.assertEqual(self.waits, [])
+        await pacing.take()
+        self.assertEqual(len(self.waits), 1)
+
+    async def test_the_start_waits_for_both(self):
+        pacing = self.make()
+        await self.release_times(pacing, 10)
+        started = self.clock()
+        await pacing.take(frames=2)
+        self.assertAlmostEqual(self.clock() - started, 0.4)
+        await pacing.take(frames=0)
+        self.assertAlmostEqual(self.clock() - started, 0.4)
+
+    async def test_a_bucket_that_holds_a_single_frame(self):
+        # It will never hold two: the second is owed.
+        pacing = self.make(size=1.0)
+        started = self.clock()
+        await pacing.take(frames=2)
+        self.assertAlmostEqual(self.clock() - started, 0.0)
+        await pacing.take()
+        self.assertAlmostEqual(self.clock() - started, 0.4)
 
 
 class TestAdaptiveBrake(PacingTestCase):
@@ -522,6 +554,20 @@ class TestLink(LinkTestCase):
         self.assertIs(await link.send("*1*1*99##"), False)
         self.assertIsNone(await link.send("*1*1*98##", timeout=0.2))
         self.assertEqual(link.sent, 3)
+
+    async def test_a_motor_impulse(self):
+        link = self.make(pacing=BusPacing(size=4.0))
+        await link.start()
+        self.assertTrue(await wait_until(lambda: link.connected))
+        self.assertTrue(await link.send("*1*1*11##"))
+        begun = []
+        impulse = Impulse(0.0, lambda: begun.append(link.sent))
+        self.assertTrue(await link.send("*2*1*21##", impulse=impulse))
+        self.assertTrue(await link.send("*2*0*21##", urgent=True))
+        self.assertTrue(await link.send("*1*1*12##"))
+        self.assertEqual((begun, link.throttled), ([2], 0))
+        self.assertTrue(await link.send("*1*1*13##"))
+        self.assertEqual(link.throttled, 1, "nobody has paid for the stop")
 
     async def test_without_link_frames_are_dropped_after_waiting(self):
         await self.fake.stop()

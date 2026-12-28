@@ -15,7 +15,7 @@ import logging
 from typing import Any
 
 from ..own import messages as msg
-from .base import Context, Discovery, Entity, device_class, is_number, slug
+from .base import Context, Discovery, Entity, device_class, is_number, option, slug
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -66,7 +66,7 @@ class DryContact(Entity):
         # The address is the contact number, as printed on the device and set
         # in MyHOME_Suite.  On the bus it carries a leading 3 (4 for an IR
         # interface) - that belongs in here, not in the head of the user.
-        self.bus_prefix = str(config.get("bus_prefix", CONTACT_PREFIX))
+        self.bus_prefix = str(config.get("bus_prefix") or CONTACT_PREFIX)
         self.bus_where = self.bus_prefix + self.where
         if self.bus_prefix != CONTACT_PREFIX:
             # Contact 1 (31) and IR interface 1 (41) are two devices, so their
@@ -146,7 +146,7 @@ class Keypad(Entity):
     model = "Taster CEN / CEN+"
 
     def __init__(self, context: Context, config: dict[str, Any]) -> None:
-        self.kind = str(config.get("kind", KIND_CEN_PLUS)).lower()
+        self.kind = option(config, "kind", KIND_CEN_PLUS).lower()
         # The WHO follows the kind unless the entry names one itself.
         self.who = msg.WHO_CEN_PLUS if self.kind == KIND_CEN_PLUS else msg.WHO_CEN
         super().__init__(context, config)

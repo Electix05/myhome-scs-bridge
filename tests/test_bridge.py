@@ -21,6 +21,7 @@ from myhome_scs_mqtt.app import __main__ as app_main
 from myhome_scs_mqtt.app.bridge import background as background_module
 from myhome_scs_mqtt.app.bridge import bridge as bridge_module
 from myhome_scs_mqtt.app.bridge.bridge import Bridge, ScanTiming
+from myhome_scs_mqtt.app.devices.light import Light
 from myhome_scs_mqtt.app.own.gateway import BusPacing
 from myhome_scs_mqtt.app.settings import (
     BrakeConfig, GatewayConfig, MqttConfig, ScanConfig, Settings, SettingsError,
@@ -106,6 +107,8 @@ class FakeMqtt:
 class BridgeTestCase(unittest.IsolatedAsyncioTestCase):
     devices = DEVICES
     scan = ScanConfig(on_start=False)
+    # What the broker holds when the bridge takes stock; None: no answer.
+    leftovers: dict[str, str] | None = {}
 
     def gateway_options(self) -> dict:
         """What the bridge hands to the Gateway - a fresh set for every test."""
@@ -121,7 +124,6 @@ class BridgeTestCase(unittest.IsolatedAsyncioTestCase):
         self.fake = FakeGateway(password="12345", mode="open")
         port = await self.fake.start()
         self.collect_calls = []
-        self.leftovers: list[str] = []
         self.settings = Settings(
             gateway=GatewayConfig(host="127.0.0.1", port=port, password="12345"),
             mqtt=MqttConfig(host="broker", base_topic="myhome"),
@@ -152,7 +154,11 @@ class BridgeTestCase(unittest.IsolatedAsyncioTestCase):
 
     def collect(self, config, patterns, seconds):
         self.collect_calls.append(patterns)
-        return list(self.leftovers)
+        return self.leftovers
+
+    def removed(self) -> list[str]:
+        """The retained topics the bridge has cleared."""
+        return [topic for topic, payload, _retain in self.mqtt.published if payload == ""]
 
     def discovered_file(self) -> list:
         with open(self.settings.discovered_file, encoding="utf-8") as handle:
@@ -199,17 +205,133 @@ class TestAnnouncements(BridgeTestCase):
                           "topic": "myhome/light/12"})
         self.assertEqual(len(directory), 5)
 
-    async def test_leftovers_are_removed_at_start(self):
+    async def test_the_broker_is_asked_once_at_start(self):
         self.assertEqual(self.collect_calls,
                          [["myhome/#", "homeassistant/+/scs_bridge/+/config"]])
 
     async def test_home_assistant_restart_announces_everything_again(self):
+        await self.fake.emit("*#4*2*0*0215##")
+        self.assertTrue(await wait_until(
+            lambda: self.mqtt.last("myhome/climate/2/temperature") == "21.5"))
         self.mqtt.published.clear()
         self.mqtt.on_homeassistant_online()
         self.assertIsNotNone(self.mqtt.discovery_for("scs_bridge_1_12"))
         self.assertEqual(self.mqtt.last("myhome/bridge/lwt"), "online")
         self.assertEqual(self.mqtt.last("myhome/bridge/availability"), "online")
+        self.assertEqual(self.mqtt.last("myhome/climate/2/temperature"), "21.5")
         self.assertIsNotNone(self.mqtt.last("myhome/climate/2/mode"))
+        self.assertIsNotNone(self.mqtt.last(self.bridge.status.scan_topic))
+
+    async def test_home_assistant_restart_makes_nothing_up(self):
+        # The computer starts anew and the add-on is faster: nothing was heard
+        # from the kitchen lamp yet.  The broker holds "on" from before, and
+        # "off" - what the entity was created with - took its place until the
+        # refresh round came along.
+        self.mqtt.published.clear()
+        self.mqtt.on_homeassistant_online()
+        self.assertIsNone(self.mqtt.last("myhome/light/12/state"))
+        self.assertIsNone(self.mqtt.last("myhome/climate/2/mode"))
+        await self.fake.emit("*1*1*12##")
+        self.assertTrue(await wait_until(
+            lambda: self.mqtt.last("myhome/light/12/state") is not None))
+        self.mqtt.published.clear()
+        self.mqtt.on_homeassistant_online()
+        self.assertIn('"ON"', self.mqtt.last("myhome/light/12/state"))
+
+
+class TestWhatTheLastRunLeft(BridgeTestCase):
+    """The add-on went away while a shutter was closing."""
+
+    devices = """
+covers:
+  - where: "21"
+    name: Basic actuator
+  - where: "22"
+    name: With a travel time
+    travel_time: 25
+climate:
+  - where: "2"
+    name: Bathroom, switched off
+"""
+    leftovers = {
+        "myhome/cover/21/state": "closing",
+        "myhome/cover/22/state": "closing",
+        "myhome/cover/22/position": "31",
+        "myhome/climate/2/mode": "off",
+        "myhome/climate/2/setpoint": "22.5",
+        "myhome/climate/2/fan": "1",
+        "homeassistant/sensor/scs_bridge/scs_bridge_4_2_fan/config": "{}",
+        "myhome/light/50/state": "ON",
+        "homeassistant/light/scs_bridge/scs_bridge_1_50/config": "{}",
+    }
+
+    async def test_the_travel_does_not_go_on_for_ever(self):
+        # What the basic actuator answers says nothing about one at rest.
+        await self.fake.emit("*2*0*21##")
+        self.assertTrue(await wait_until(
+            lambda: self.mqtt.last("myhome/cover/21/state") == "closed"))
+        self.assertTrue(await wait_until(
+            lambda: self.mqtt.last("myhome/cover/22/state") == "closed"))
+        self.assertEqual(self.mqtt.last("myhome/cover/22/position"), "0")
+
+    async def test_a_zone_that_is_off_does_not_heat_after_every_restart(self):
+        # The fan control is back before the zone has said a word about it.
+        self.assertIn("fan_modes", self.mqtt.discovery_for("scs_bridge_4_2"))
+        await self.fake.emit("*#4*2*0*0243##")
+        self.assertTrue(await wait_until(
+            lambda: self.mqtt.last("myhome/climate/2/temperature") == "24.3"))
+        self.assertEqual((self.mqtt.last("myhome/climate/2/mode"),
+                          self.mqtt.last("myhome/climate/2/setpoint")), ("off", "22.5"))
+
+    async def test_one_look_at_the_broker_does_for_both(self):
+        self.assertEqual(len(self.collect_calls), 1)
+        self.assertEqual(sorted(self.removed()),
+                         ["homeassistant/light/scs_bridge/scs_bridge_1_50/config",
+                          "myhome/light/50/state"])
+
+
+class TestAnEntityThatCannotRecall(BridgeTestCase):
+    leftovers = {"myhome/cover/21/state": "closing", "myhome/light/50/state": "ON"}
+
+    async def asyncSetUp(self) -> None:
+        with mock.patch.object(Light, "recall", side_effect=ValueError("broken")), \
+                self.assertLogs(bridge_module._LOGGER, "ERROR") as self.logs:
+            await super().asyncSetUp()
+
+    async def test_the_others_start_all_the_same(self):
+        self.assertIn("Kitchen", self.logs.records[0].getMessage())
+        self.assertEqual(self.removed(), ["myhome/light/50/state"])
+        await self.fake.emit("*2*0*21##")
+        self.assertTrue(await wait_until(
+            lambda: self.mqtt.last("myhome/cover/21/state") == "closed"))
+
+
+class TestTheLinkBreaksDuringARound(BridgeTestCase):
+    async def test_what_was_asked_before_is_asked_again(self):
+        # What was switched while the link was gone, nobody heard.
+        everything, kitchen = "*#1*0##", "*#1*12##"
+        self.assertTrue(await wait_until(lambda: kitchen in self.fake.received))
+        self.assertTrue(self.bridge.background.refreshing)
+        self.assertEqual(self.fake.received.count(everything), 1)
+        self.fake.drop_all()
+        self.assertTrue(await wait_until(
+            lambda: self.fake.received.count(everything) == 2))
+        self.assertTrue(self.bridge.background.refreshing)
+
+
+class TestABrokerThatDoesNotAnswer(BridgeTestCase):
+    leftovers = None
+
+    async def asyncSetUp(self) -> None:
+        with self.assertLogs("myhome_scs_mqtt.app", "WARNING") as self.logs:
+            await super().asyncSetUp()
+
+    async def test_the_start_goes_on_without_it(self):
+        self.assertEqual((len(self.collect_calls), self.removed()), (1, []))
+        self.assertTrue(any("Leftovers" in r.getMessage() for r in self.logs.records))
+        await self.fake.emit("*1*1*12##")
+        self.assertTrue(await wait_until(
+            lambda: self.mqtt.last("myhome/light/12/state") is not None))
 
 
 class TestBusAndCommands(BridgeTestCase):
@@ -309,6 +431,54 @@ class TestBusAndCommands(BridgeTestCase):
         self.assertEqual(self.mqtt.last("myhome/bridge/availability"), "online")
 
 
+class TestSlatsOnTheBus(BridgeTestCase):
+    """A slat impulse is as long as it should be, whatever else is going on."""
+
+    devices = """
+lights:
+  - {where: "11", name: One}
+  - {where: "12", name: Two}
+  - {where: "13", name: Three}
+  - {where: "14", name: Four}
+covers:
+  - {where: "21", name: Blind, tilt_time: 1.0}
+"""
+    UP, STOP = "*2*1*21##", "*2*0*21##"
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self.fake.delay = 0.05
+        self.fake.answers_on_event_session = True
+        self.fake.responses = {self.UP: [self.UP], self.STOP: [self.STOP]}
+
+    def lights(self, state: str) -> None:
+        for where in (11, 12, 13, 14):
+            self.mqtt.on_command(f"myhome/light/{where}/set", '{"state": "%s"}' % state)
+
+    def seconds(self) -> list[float]:
+        """How long every impulse was, at the gateway."""
+        starts = [at for at, frame in self.fake.timeline if frame == self.UP]
+        stops = [at for at, frame in self.fake.timeline if frame == self.STOP]
+        return [stop - start for start, stop in zip(starts, stops)]
+
+    async def test_a_scene_with_lights(self):
+        self.lights("ON")
+        self.mqtt.on_command("myhome/cover/21/tilt/set", "90")
+        self.assertTrue(await wait_until(lambda: self.UP in self.fake.received, interval=0.001))
+        self.lights("OFF")
+        self.assertTrue(await wait_until(lambda: self.STOP in self.fake.received))
+        self.assertAlmostEqual(self.seconds()[0], 0.4, delta=0.1)
+        self.assertEqual(self.mqtt.last("myhome/cover/21/tilt"), "90")
+
+    async def test_a_refused_start_is_sent_again(self):
+        self.fake.nack_frames.add(self.UP)
+        self.mqtt.on_command("myhome/cover/21/tilt/set", "90")
+        self.assertTrue(await wait_until(lambda: self.bridge.gateway.refused))
+        self.fake.nack_frames.clear()
+        self.assertTrue(await wait_until(lambda: self.STOP in self.fake.received))
+        self.assertEqual(self.fake.received.count(self.UP), 2)
+
+
 class TestSilencedAddresses(BridgeTestCase):
     """An address that is refused again and again is left alone.
 
@@ -339,6 +509,17 @@ class TestSilencedAddresses(BridgeTestCase):
             self.assertTrue(await wait_until(lambda: not light.silenced, 5))
         self.assertEqual(self.mqtt.last("myhome/light/12/reachable"), "online")
         self.assertEqual(self.bridge.web_status()["silenced"], [])
+
+    async def test_what_a_shutter_asks_on_its_own_does_not_count(self):
+        # A busy gateway refuses in rows; that says nothing about this address.
+        cover = self.bridge.registry.by_topic("myhome/cover/21/set")
+        self.fake.nack_frames.add("*#2*21*10##")
+        for number in range(1, 6):
+            cover.ask("*#2*21*10##")
+            self.assertTrue(await wait_until(
+                lambda n=number: self.fake.received.count("*#2*21*10##") >= n, 5))
+        await asyncio.sleep(0.1)
+        self.assertFalse(cover.silenced)
 
     async def test_a_command_still_goes_out_to_a_silenced_address(self):
         # The user may try again at any time - only the refresh keeps quiet.
@@ -451,6 +632,8 @@ class TestStartOrder(BridgeTestCase):
 class TestBrokenDeviceFile(BridgeTestCase):
     devices = "lights: [\n  - where: '12'\n"
     scan = ScanConfig(on_start=True)
+    leftovers = {"myhome/light/12/state": "ON",
+                 "homeassistant/light/scs_bridge/scs_bridge_1_12/config": "{}"}
 
     async def asyncSetUp(self) -> None:
         with self.assertLogs("myhome_scs_mqtt.app", "WARNING") as self.logs:
@@ -458,7 +641,7 @@ class TestBrokenDeviceFile(BridgeTestCase):
 
     async def test_nothing_is_removed_and_nothing_is_scanned(self):
         # A typo in the file must not delete every entity in Home Assistant.
-        self.assertEqual(self.collect_calls, [])
+        self.assertEqual(self.removed(), [])
         await asyncio.sleep(0.3)
         self.assertFalse(self.bridge.scanning)
         self.assertTrue(any("device file" in r.getMessage() for r in self.logs.records))
@@ -479,6 +662,9 @@ covers:
     name: Second shutter
 """
     scan = ScanConfig(on_start=True)
+    leftovers = {"myhome/light/12/state": "ON", "myhome/cover/21/state": "open",
+                 "homeassistant/light/scs_bridge/scs_bridge_1_12/config": "{}",
+                 "homeassistant/cover/scs_bridge/scs_bridge_2_21/config": "{}"}
 
     async def asyncSetUp(self) -> None:
         with self.assertLogs("myhome_scs_mqtt.app", "WARNING") as self.logs:
@@ -487,7 +673,7 @@ covers:
     async def test_nothing_is_removed_while_a_device_could_not_be_read(self):
         # Kitchen and Shutter exist, the bridge just cannot read them.  Taking
         # their announcements away would delete them in Home Assistant.
-        self.assertEqual(self.collect_calls, [])
+        self.assertEqual(self.removed(), [])
         self.assertFalse(self.bridge.inventory_complete)
         self.assertTrue(any("nothing is removed" in r.getMessage() for r in self.logs.records))
         status = self.bridge.web_status()
@@ -502,7 +688,7 @@ covers:
         # Nothing waits for a confirmation either: there was no clean-up at all.
         self.assertIsNone(self.bridge.web_status()["purge_held"])
         self.assertIsNone(await self.bridge.web_confirm_purge())
-        self.assertEqual(self.collect_calls, [])
+        self.assertEqual(self.removed(), [])
 
 
 class TestHeldCleanUp(BridgeTestCase):
@@ -511,20 +697,13 @@ class TestHeldCleanUp(BridgeTestCase):
     devices = None                                # devices_file points nowhere
     scan = ScanConfig(on_start=True)
 
-    def collect(self, config, patterns, seconds):
-        self.collect_calls.append(patterns)
-        topics = []
-        for where in range(50, 58):
-            topics += [f"homeassistant/light/scs_bridge/scs_bridge_1_{where}/config",
-                       f"myhome/light/{where}/state", f"myhome/light/{where}/name"]
-        return topics
+    leftovers = {topic: "x" for where in range(50, 58) for topic in (
+        f"homeassistant/light/scs_bridge/scs_bridge_1_{where}/config",
+        f"myhome/light/{where}/state", f"myhome/light/{where}/name")}
 
     async def asyncSetUp(self) -> None:
         with self.assertLogs("myhome_scs_mqtt.app", "WARNING") as self.logs:
             await super().asyncSetUp()
-
-    def removed(self) -> list[str]:
-        return [topic for topic, payload, _retain in self.mqtt.published if payload == ""]
 
     async def test_nothing_is_removed_and_nothing_is_scanned_until_confirmed(self):
         self.assertEqual(self.removed(), [])
@@ -715,7 +894,7 @@ class TestBrakeOption(unittest.IsolatedAsyncioTestCase):
         settings = Settings(gateway=GatewayConfig(host="127.0.0.1"),
                             mqtt=MqttConfig(host="broker"),
                             brake=BrakeConfig(threshold=7, window=9.5))
-        bridge = Bridge(settings, mqtt_factory=FakeMqtt, collect=lambda *_args: [],
+        bridge = Bridge(settings, mqtt_factory=FakeMqtt, collect=lambda *_args: {},
                         web_options=LOCAL_WEB)
         pacing = bridge.gateway._pacing
         self.assertEqual((pacing.threshold, pacing.window), (7, 9.5))

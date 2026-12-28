@@ -66,8 +66,8 @@ def _number(item: dict[str, Any], key: str) -> float | None:
 def _not_negative(item: dict[str, Any], report: Report, *keys: str) -> None:
     for key in keys:
         number = _number(item, key)
-        if number is None:
-            continue
+        if number is None or item[key] is False:
+            continue        # "no" in the file: the device types read it as none
         if math.isnan(number):
             report(key, "Hier gehört eine Zahl hin.")
         elif number < 0:

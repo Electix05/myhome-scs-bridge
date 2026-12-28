@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import socket
 import unittest
+from unittest import mock
 
 from myhome_scs_mqtt.app.own import messages as msg, session as session_module
 from myhome_scs_mqtt.app.own.session import (
-    OwnAuthError, OwnClosedError, OwnError, OwnSession,
+    Impulse, OwnAuthError, OwnClosedError, OwnError, OwnSession,
 )
 
 from .fake_gateway import FakeGateway
@@ -253,6 +254,121 @@ class TestRequests(SessionTestCase):
         with self.assertLogs("myhome_scs_mqtt.app.own.session", "DEBUG") as logs:
             self.assertIs(await self.session.send("*#4*1*60##", quiet=True), False)
         self.assertFalse([r for r in logs.records if r.levelname == "WARNING"])
+
+
+class TestImpulses(SessionTestCase):
+    """The stop of a motor impulse has its moment, and nothing may be in its way."""
+
+    START, STOP = "*2*1*21##", "*2*0*21##"
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self.gateway.delay = 0.05
+        self.session = self.make()
+        await self.session.connect()
+        self.run_loop(self.session)
+
+    def lamps(self, count: int) -> list[asyncio.Task]:
+        """What else waits for the bus at the same time."""
+        return [asyncio.create_task(self.session.send(f"*1*1*1{number}##"))
+                for number in range(1, count + 1)]
+
+    async def test_it_begins_when_the_start_goes_out(self):
+        received = []
+        waiting = self.lamps(3)
+        await asyncio.sleep(0)
+        impulse = Impulse(1.0, lambda: received.append(list(self.gateway.received)))
+        self.assertTrue(await self.session.send(self.START, impulse=impulse))
+        await asyncio.gather(*waiting)
+        self.assertEqual(received, [["*1*1*11##", "*1*1*12##", "*1*1*13##"]])
+
+    async def test_the_stop_passes_everything_that_waits(self):
+        waiting = self.lamps(5)
+        self.assertTrue(await wait_until(lambda: self.gateway.received, interval=0.001))
+        self.assertTrue(await self.session.send(self.STOP, urgent=True))
+        self.assertEqual(self.gateway.received, ["*1*1*11##", self.STOP])
+        async with asyncio.timeout(0.9):            # and the others go on at once
+            self.assertEqual(await asyncio.gather(*waiting), [True] * 5)
+
+    async def test_the_bus_is_free_while_the_motor_turns(self):
+        await self.session.send(self.START, impulse=Impulse(1.0, lambda: None))
+        async with asyncio.timeout(0.9):
+            self.assertEqual(await asyncio.gather(*self.lamps(3)), [True] * 3)
+
+    async def test_when_the_stop_is_due_nobody_waits_for_an_answer(self):
+        loop = asyncio.get_running_loop()
+        due = asyncio.Event()
+        self.gateway.delay = 0.02
+        with mock.patch.object(session_module, "STOP_AHEAD", 0.4):
+            await self.session.send(
+                self.START, impulse=Impulse(0.8, lambda: loop.call_later(0.8, due.set)))
+            waiting = self.lamps(60)                # they would need more than a second
+            await due.wait()
+            self.assertFalse(self.session._send_lock.locked())
+            sent = len(self.gateway.received)
+            self.assertTrue(await self.session.send(self.STOP, urgent=True))
+        self.assertGreater(sent, 5)
+        self.assertEqual(self.gateway.received[sent], self.STOP)
+        for task in waiting:
+            task.cancel()
+        await asyncio.gather(*waiting, return_exceptions=True)
+
+    async def test_a_rest_too_small_for_the_clock(self):
+        # 0.00000000000002 seconds were left, over and over: asleep for that
+        # long, a clock that shows seconds since the start does not move.
+        self.session._stops_due.append(1023.9158714457955)
+        with mock.patch.object(asyncio.get_running_loop(), "time",
+                               return_value=1023.9358714457954):
+            self.assertGreaterEqual(self.session._until_the_stop(), 0.001)
+
+    async def test_it_waits_for_the_answer_that_is_on_its_way(self):
+        # Without a frame id it would take the refusal of the lamp for its own.
+        self.gateway.nack_frames.add("*1*1*11##")
+        waiting = self.lamps(1)
+        self.assertTrue(await wait_until(lambda: self.gateway.received, interval=0.001))
+        self.assertIs(await self.session.send(self.STOP, urgent=True), True)
+        self.assertIs(await waiting[0], False)
+
+    async def test_nothing_begins_shortly_before_a_stop_is_due(self):
+        # The stop would have to wait for that answer, and a tenth of a second
+        # later the slats stand elsewhere.  Probes of the bus scan as well.
+        loop = asyncio.get_running_loop()
+        due = asyncio.Event()
+        impulse = Impulse(0.12, lambda: loop.call_later(0.12, due.set))
+        with mock.patch.object(session_module, "STOP_PASSES", 0.3):
+            await self.session.send(self.START, impulse=impulse)
+            waiting = [asyncio.create_task(self.session.post("*#1*70##")), *self.lamps(2)]
+            await due.wait()
+            await self.session.send(self.STOP, urgent=True)
+            await asyncio.gather(*waiting)
+        self.assertEqual(self.gateway.received,
+                         [self.START, self.STOP, "*#1*70##", "*1*1*11##", "*1*1*12##"])
+
+    async def test_two_stops_in_a_row(self):
+        # Between them there is no room for anybody else either.
+        def stop(number: int) -> asyncio.Task:
+            return asyncio.create_task(self.session.send(f"*2*0*2{number}##", urgent=True))
+
+        waiting = self.lamps(3)
+        self.assertTrue(await wait_until(lambda: self.gateway.received, interval=0.001))
+        waiting += [stop(1), stop(2)]
+        self.assertTrue(await wait_until(
+            lambda: "*2*0*22##" in self.gateway.received, interval=0.001))
+        waiting.append(stop(3))                     # the next lamp is in line already
+        async with asyncio.timeout(0.9):
+            await asyncio.gather(*waiting)
+        self.assertEqual(self.gateway.received, ["*1*1*11##", "*2*0*21##", "*2*0*22##",
+                                                 "*2*0*23##", "*1*1*12##", "*1*1*13##"])
+
+    async def test_a_stop_that_never_comes_holds_nobody_up(self):
+        # Its impulse has been overtaken.
+        loop = asyncio.get_running_loop()
+        await self.session.send(self.START, impulse=Impulse(0.1, lambda: None))
+        started = loop.time()
+        self.assertEqual(await asyncio.gather(*self.lamps(3)), [True] * 3)
+        self.assertLess(loop.time() - started, 1.0)
+        self.assertEqual(self.gateway.received,
+                         [self.START, "*1*1*11##", "*1*1*12##", "*1*1*13##"])
 
 
 class TestEventSession(SessionTestCase):

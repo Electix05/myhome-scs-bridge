@@ -65,6 +65,14 @@ class TestDryContact(EventsTestCase):
         self.assertEqual((contact.state_topic, infrared.state_topic),
                          ("myhome/contact/1/state", "myhome/contact/4_1/state"))
 
+    def test_an_empty_prefix_is_a_plain_contact(self):
+        for prefix in (None, ""):
+            with self.subTest(prefix=prefix):
+                contact = DryContact(self.ctx, {"where": "1", "bus_prefix": prefix,
+                                                "schliesser": True})
+                self.assertEqual((contact.bus_where, contact.object_id, contact.state_topic),
+                                 ("31", "scs_bridge_25_1", "myhome/contact/1/state"))
+
     def test_device_class(self):
         good = DryContact(self.ctx, {"where": "6", "schliesser": True, "device_class": "door"})
         self.assertEqual(good.discovery()[0][2]["device_class"], "door")
@@ -91,6 +99,10 @@ class TestKeypad(EventsTestCase):
         self.assertEqual(self.rec.last("myhome/keypad/22/button/2/press"), "press")
         self.assertEqual(self.rec.last("myhome/keypad/press"), "22/2")
         self.assertEqual(self.rec.last("myhome/keypad/last"), "22/2/press")
+
+    def test_an_empty_kind_is_cen_plus(self):
+        keypad = Keypad(self.ctx, {"where": "22", "kind": None})
+        self.assertEqual((keypad.kind, keypad.who), ("cen_plus", "25"))
 
     def test_cen_actions(self):
         keypad = Keypad(self.ctx, {"where": "51", "kind": "cen", "buttons": [3]})

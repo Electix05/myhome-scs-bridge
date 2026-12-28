@@ -95,10 +95,10 @@ SCHEMA: dict[str, dict[str, Any]] = {
             {"key": "tilt_time", "label": "Lamellen (s)", "type": "number"},
             {"key": "invert_position", "label": "Position umkehren", "type": "bool"},
         ],
-        "note": ("Eine Zwischenstellung wird im Regelkreis angefahren: starten, "
-                 "Position abfragen, am Ziel stoppen. Aktoren, die einen "
-                 "Positionsbefehl selbst annehmen, brauchen in der Gerätedatei "
-                 "advanced: true – die hier verbauten können es nicht."),
+        "note": ("Eine Zwischenstellung fährt der Aktor auf Befehl selbst an. Reagiert er "
+                 "nicht darauf, übernimmt das Add-on: starten, Position abfragen, am Ziel "
+                 "stoppen. Die Fahrzeit braucht nur ein Aktor, der seine Position nicht "
+                 "meldet."),
     },
     "climate": {
         "label": "Heizzonen",

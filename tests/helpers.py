@@ -59,7 +59,9 @@ class Recorder:
     sent: list[str] = field(default_factory=list)
     rediscovered: list[object] = field(default_factory=list)
     scheduled: list[ScheduledCall] = field(default_factory=list)
+    # What waits for the bus, and how much of it are questions, no commands.
     depth: int = 0
+    questions: int = 0
 
     def context(self) -> Context:
         return Context(
@@ -70,6 +72,7 @@ class Recorder:
             send=self.sent.append,
             rediscover=self.rediscovered.append,
             queue_depth=lambda: self.depth,
+            commands_waiting=lambda: self.depth - self.questions,
             call_later=self._call_later,
             bridge_availability="myhome/bridge/lwt",
             now=self.clock,

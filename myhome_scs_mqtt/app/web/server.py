@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import urllib.error
 import urllib.request
@@ -58,6 +59,24 @@ JSON_TYPE = "application/json; charset=utf-8"
 HTML_TYPE = "text/html; charset=utf-8"
 
 Response = tuple[str, str, bytes]
+
+
+def _for_json(value: Any) -> Any:
+    """The same with everything JSON does not know as text.
+
+    A field of somebody's own in the device file can hold whatever YAML knows: a
+    date, also as a key, or "not a number".  One of them kept the page empty.
+    """
+    if isinstance(value, dict):
+        return {key if key is None or isinstance(key, (str, int, float)) else str(key):
+                _for_json(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_for_json(item) for item in value]
+    if value is None or isinstance(value, (str, int)):
+        return value
+    if isinstance(value, float) and math.isfinite(value):
+        return value
+    return str(value)
 
 
 class WebError(Exception):
@@ -475,7 +494,7 @@ class WebServer:
 
     @staticmethod
     def _json_bytes(data: object) -> bytes:
-        return json.dumps(data, ensure_ascii=False).encode("utf-8")
+        return json.dumps(_for_json(data), ensure_ascii=False).encode("utf-8")
 
     def _json(self, data: object) -> Response:
         return "200 OK", JSON_TYPE, self._json_bytes(data)

@@ -21,6 +21,7 @@ from ..devices.sensors import EnergyMeter
 from ..own.messages import OwnMessage, parse
 from ..scan import Classified
 from ..settings import atomic_write_text
+from .live import device_key, row_key
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -230,8 +231,9 @@ class Registry:
         return entity
 
     def _memory_of(self, entity: Entity) -> dict[str, Any] | None:
+        wanted = device_key(entity)
         for item in self.discovered:
-            if item.get("section") == entity.section and item.get("where") == entity.where:
+            if row_key(str(item.get("section")), item) == wanted:
                 return item
         return None
 
@@ -283,6 +285,10 @@ def load_discovered(path: str) -> tuple[list[dict[str, Any]], bool]:
              if isinstance(item, dict) and isinstance(item.get("where"), str) and item["where"]]
     if len(items) != len(data):
         _LOGGER.warning("%s: %d unreadable entries ignored", path, len(data) - len(items))
+    for item in items:
+        # One the add-on made up itself, in the language of that version.  A name
+        # somebody has given is in the device file.
+        item.pop("name", None)
     return items, len(items) == len(data)
 
 

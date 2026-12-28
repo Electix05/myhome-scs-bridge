@@ -251,6 +251,10 @@ class BridgeStatus(Entity):
             self.counters[name] = value
             self.publish(self.counter_topic(name), str(value))
 
+    def republish(self) -> None:
+        # Nothing on the bus speaks for the add-on itself.
+        self.publish_state()
+
     def publish_state(self) -> None:
         self.publish(self.link_topic, LINK_CONNECTED if self.connected else LINK_DISCONNECTED)
         self.publish(self.scan_topic, self.scan_state)

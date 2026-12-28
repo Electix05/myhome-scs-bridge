@@ -346,6 +346,16 @@ class TestIgnoredAddresses(WebBridgeTestCase):
         self.assertEqual(self.bridge.ignored, set())
         self.assertEqual(self.ignored_file(), [])
 
+    async def test_a_removed_actuator_does_not_come_back_as_a_lamp(self):
+        # On the bus a plain actuator speaks like a lamp.  "switches 88" was
+        # removed, and with its next frame there was a "Licht 88".
+        devices = {"lights": [{"where": "12", "name": "Küche"}]}
+        self.assertEqual(await self.save(devices, ["switches|88"]), 200)
+        await self.fake.emit("*1*1*88##")
+        await self.fake.emit("*1*1*89##")                       # 89 is not on the list
+        self.assertTrue(await wait_until(lambda: self.bridge.registry.known("lights", "89")))
+        self.assertFalse(self.bridge.registry.known("lights", "88"))
+
     async def test_a_save_without_the_list_keeps_it(self):
         self.assertEqual(await self.save({"lights": [{"where": "12"}]}, ["covers|88"]), 200)
         status, _body = await http(self.port, "POST", "/api/devices",
@@ -358,6 +368,57 @@ class TestIgnoredAddresses(WebBridgeTestCase):
             with self.subTest(ignored=ignored):
                 self.assertEqual(await self.save({"lights": [{"where": "12"}]}, ignored), 400)
         self.assertEqual(self.bridge.ignored, set())
+
+
+class TestTheSameNumberTwice(WebBridgeTestCase):
+    """Actuator 1 of two zones, IR interface 1 next to contact 1.
+
+    In the device file all of them are written "1".  Told apart by that number
+    alone, one row showed what the other device was doing, and removing one of
+    them hid the other as well.
+    """
+
+    devices = """
+pumps:
+  - {where: "1", zone: "8", name: Bad}
+  - {where: "1", zone: "9", name: Küche}
+binary_sensors:
+  - {where: "1", name: Tür, schliesser: true}
+  - {where: "1", name: Empfänger, bus_prefix: "4", schliesser: true}
+  - {where: "2", name: Empfänger 2, bus_prefix: "4", schliesser: true}
+"""
+
+    async def save(self, devices: dict, ignored: list) -> None:
+        status, _body = await http(self.port, "POST", "/api/devices", {
+            "revision": self.bridge.revision, "devices": devices, "ignored": ignored})
+        self.assertEqual(status, 200)
+
+    async def test_every_row_shows_its_own_device(self):
+        for raw in ("*#4*8#1*20*1##", "*#4*9#1*20*0##", "*25*32#1*41##"):
+            await self.fake.emit(raw)
+        self.assertTrue(await wait_until(lambda: "ausgelöst" in self.bridge.web_live()
+                                         ["states"].values()))
+        self.assertEqual(self.bridge.web_live()["states"],
+                         {"pumps|8#1": "läuft", "pumps|9#1": "steht", "binary_sensors|1": "",
+                          "binary_sensors|4#1": "ausgelöst", "binary_sensors|4#2": ""})
+
+    async def test_hiding_one_of_them_leaves_the_other_alone(self):
+        devices = self.bridge.web_devices()
+        devices["binary_sensors"] = [row for row in devices["binary_sensors"]
+                                     if row["name"] == "Empfänger"]
+        await self.save(devices, ["binary_sensors|1", "binary_sensors|4#1", "pumps|0#1"])
+        # Only what is in the list again is no longer hidden.
+        self.assertEqual(self.bridge.ignored, {"binary_sensors|1", "pumps|0#1"})
+
+    async def test_what_is_found_after_saving_is_not_taken_for_its_namesake(self):
+        await self.save(self.bridge.web_devices(), [])
+        await self.fake.emit("*25*31#1*32##")                   # contact 2, not interface 2
+        self.assertTrue(await wait_until(lambda: self.bridge.registry.discovered != []))
+        _status, body = await http(self.port, "GET", "/api/inventory")
+        inventory = json.loads(body)
+        self.assertEqual(inventory["new"], ["binary_sensors|2"])
+        rows = [row for row in inventory["devices"]["binary_sensors"] if row["where"] == "2"]
+        self.assertEqual(sorted(row.get("bus_prefix", "3") for row in rows), ["3", "4"])
 
 
 class TestIgnoredAddressesSurviveARestart(WebBridgeTestCase):
@@ -419,6 +480,8 @@ class TestAnUnreadableMemoryDoesNotLockThePage(WebBridgeTestCase):
     """What the bridge once found and cannot read any more is not in a file
     anybody could correct - saving from the page is the way out."""
 
+    leftovers = {"myhome/cover/33/name": "Attic"}
+
     async def asyncSetUp(self) -> None:
         memory = [{"section": "covers", "where": "33", "travel_time": "fast"}]
         with mock.patch.object(bridge_module, "load_discovered",
@@ -430,7 +493,7 @@ class TestAnUnreadableMemoryDoesNotLockThePage(WebBridgeTestCase):
         status = self.bridge.web_status()
         self.assertEqual(len(status["problems"]), 1)
         self.assertFalse(status["saving_blocked"])
-        self.assertEqual(self.collect_calls, [])                # no clean-up meanwhile
+        self.assertEqual(self.removed(), [])                    # no clean-up meanwhile
         code, _body = await http(self.port, "POST", "/api/devices",
                                  {"lights": [{"where": "12", "name": "Küche"}]})
         self.assertEqual(code, 200)
@@ -439,8 +502,8 @@ class TestAnUnreadableMemoryDoesNotLockThePage(WebBridgeTestCase):
 
 class TestConfirmingTheCleanUp(WebBridgeTestCase):
     async def test_the_page_can_confirm_a_held_clean_up(self):
-        self.leftovers = [f"homeassistant/light/scs_bridge/scs_bridge_1_{where}/config"
-                          for where in range(50, 60)]
+        self.leftovers = {f"homeassistant/light/scs_bridge/scs_bridge_1_{where}/config": "{}"
+                          for where in range(50, 60)}
         with self.assertLogs("myhome_scs_mqtt.app", "WARNING"):
             await self.bridge.discovery.purge_stale()           # what the start does
         _status, body = await http(self.port, "GET", "/api/status")

@@ -14,8 +14,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import socket
+from bisect import insort
 from collections import OrderedDict
-from typing import Callable
+from contextlib import asynccontextmanager
+from typing import AsyncIterator, Callable, NamedTuple
 
 from . import auth, messages as msg
 
@@ -36,6 +38,10 @@ WRITE_TIMEOUT = 10.0
 # goes out while posted frames still wait for their ACK/NACK would take one of
 # those for its own - so it waits this long for them first.
 POST_REPLY_WAIT = 1.0
+# No other exchange begins this shortly before the stop of a motor impulse is
+# due (see Impulse); after that moment the next one gives it time to get ahead.
+STOP_AHEAD = 0.15
+STOP_PASSES = 0.02
 READ_CHUNK = 1024
 # A frame is a few dozen characters.  This much data without a "##" is not
 # OpenWebNet any more, and keeping it would only grow the buffer for ever.
@@ -64,6 +70,22 @@ class OwnAuthError(OwnError):
 
 class OwnClosedError(OwnError):
     """The gateway closed the connection."""
+
+
+class Impulse(NamedTuple):
+    """What the start of a motor carries that has to stop again in a moment.
+
+    ``begun`` is called when the start goes out, and the stop is due ``seconds``
+    after that.  It follows as an ``urgent`` frame.
+    """
+
+    seconds: float
+    begun: Callable[[], None]
+
+
+# Told in the end what became of a frame: acknowledged, refused, or None - without
+# an answer, or it never went out.
+Outcome = Callable[[bool | None], None]
 
 
 class _RepeatFilter:
@@ -133,7 +155,14 @@ class OwnSession:
         self._writer: asyncio.StreamWriter | None = None
         self._buffer = ""
         self._pending: asyncio.Future[msg.OwnMessage] | None = None
+        # Whoever is in no hurry lines up first, and only the head of the line
+        # waits for the exchange that is running (see _turn).
+        self._line = asyncio.Lock()
         self._send_lock = asyncio.Lock()
+        # When the stops of the impulses under way are due, the next one first -
+        # and how many of them wait for the exchange that is running.
+        self._stops_due: list[float] = []
+        self._stops_waiting = 0
         # Posted frames whose acknowledgement has not arrived yet.
         self._posts_outstanding = 0
         self._posts_drained = asyncio.Event()
@@ -352,21 +381,65 @@ class OwnSession:
             if pending is not None and not pending.done():
                 pending.set_exception(OwnClosedError("the session ended"))
 
+    @asynccontextmanager
+    async def _turn(self, urgent: bool = False) -> AsyncIterator[None]:
+        """One exchange at a time: no frame id tells two answers apart.
+
+        The stop of a motor impulse has its moment - a tenth of a second later
+        the slats stand elsewhere.  It waits for the exchange that is running
+        and for nobody else, and shortly before it is due no other one begins.
+        """
+        if urgent:
+            self._stops_waiting += 1
+            try:
+                async with self._send_lock:
+                    yield
+            finally:
+                self._stops_waiting -= 1
+            return
+        async with self._line:
+            while True:
+                async with self._send_lock:
+                    pause = self._until_the_stop()
+                    if pause is None:
+                        yield
+                        return
+                await asyncio.sleep(pause)
+
+    def _until_the_stop(self) -> float | None:
+        """How long to step aside for the stop of an impulse; None if there is none."""
+        if self._stops_waiting:
+            return 0.0
+        now = asyncio.get_running_loop().time()
+        while self._stops_due and self._stops_due[0] < now - STOP_PASSES:
+            self._stops_due.pop(0)          # it has gone out, or is not wanted any more
+        if self._stops_due and self._stops_due[0] < now + STOP_AHEAD:
+            # At least a moment: a rest too small for the clock would never pass.
+            return max(self._stops_due[0] - now + STOP_PASSES, 0.001)
+        return None
+
     async def request(
-        self, frame: str, timeout: float = COMMAND_TIMEOUT
+        self, frame: str, timeout: float = COMMAND_TIMEOUT,
+        impulse: Impulse | None = None, urgent: bool = False,
     ) -> msg.OwnMessage | None:
         """Send a frame and return the ACK/NACK that closes the exchange.
 
         ``None`` means the gateway did not answer at all.  A NACK is returned
         as a message: the command failed but the link is healthy.  A broken
         link raises :class:`OwnError` or :class:`OSError`.
+
+        ``impulse`` marks the start of a motor impulse, ``urgent`` its stop.
         """
-        async with self._send_lock:
+        async with self._turn(urgent):
             await self._wait_for_posted_replies()
             pending: asyncio.Future[msg.OwnMessage] = (
                 asyncio.get_running_loop().create_future())
             self._pending = pending
             try:
+                if impulse is not None:
+                    insort(self._stops_due,
+                           asyncio.get_running_loop().time() + impulse.seconds)
+                    impulse.begun()
                 await self._write(frame)
                 try:
                     async with asyncio.timeout(timeout):
@@ -390,7 +463,7 @@ class OwnSession:
         at a fixed pace instead and the replies are picked up by the normal
         message handler.
         """
-        async with self._send_lock:
+        async with self._turn():
             # Counted before writing: the acknowledgement may arrive while
             # drain() still waits.
             self._posts_outstanding += 1
@@ -431,8 +504,8 @@ class OwnSession:
         self._posts_outstanding = 0
         self._posts_drained.set()
 
-    async def send(self, frame: str, timeout: float = COMMAND_TIMEOUT,
-                   quiet: bool = False) -> bool | None:
+    async def send(self, frame: str, timeout: float = COMMAND_TIMEOUT, quiet: bool = False,
+                   impulse: Impulse | None = None, urgent: bool = False) -> bool | None:
         """Send a frame.
 
         ``True`` when the gateway acknowledged it, ``False`` when it refused
@@ -441,9 +514,10 @@ class OwnSession:
         silence means it is not keeping up.
 
         ``quiet`` is for frames whose refusal is an answer, not a problem:
-        asking a zone whether it has a fan is allowed to fail.
+        asking a zone whether it has a fan is allowed to fail.  ``impulse`` and
+        ``urgent``: see :meth:`request`.
         """
-        reply = await self.request(frame, timeout)
+        reply = await self.request(frame, timeout, impulse, urgent)
         if reply is None:
             return None
         if reply.is_nack:

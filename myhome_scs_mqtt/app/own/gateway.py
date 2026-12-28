@@ -19,7 +19,7 @@ from collections import deque
 from typing import Awaitable, Callable, NamedTuple
 
 from . import messages as msg
-from .session import COMMAND_TIMEOUT, OwnAuthError, OwnError, OwnSession
+from .session import COMMAND_TIMEOUT, Impulse, OwnAuthError, OwnError, OwnSession
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -224,36 +224,40 @@ class BusPacing:
             self._background_tokens + elapsed * self._background_rate)
 
     @staticmethod
-    def _bucket_wait(tokens: float, rate: float) -> float:
-        """How long until this bucket holds one whole token again."""
-        return (1.0 - tokens) / rate if tokens < 1.0 else 0.0
+    def _bucket_wait(tokens: float, rate: float, needed: float = 1.0) -> float:
+        """How long until this bucket holds ``needed`` whole tokens again."""
+        return (needed - tokens) / rate if tokens < needed else 0.0
 
     def _brake_wait(self) -> float:
         if self._gap <= 0 or self._last_release is None:
             return 0.0
         return self._last_release + self._gap - self._clock()
 
-    async def take(self, background: bool = False) -> None:
+    async def take(self, background: bool = False, frames: int = 1) -> None:
         """Wait until the bus may carry one more frame.
 
         ``background`` marks our own housekeeping - refresh, probes and the bus
         scan.  Only those wait for the adaptive brake and for the reserve that
         is kept free for commands; a command from Home Assistant waits for the
         hard ceiling alone.
+
+        ``frames``: how many are paid for.  The start of a motor impulse pays
+        for its stop along with itself (2), and the stop then goes out without
+        waiting (0) - the ceiling holds all the same.
         """
         counted = False
         while True:
             async with self._lock:
                 self._refill()
                 self._decay()
-                ceiling = self._bucket_wait(self._tokens, self.rate)
+                ceiling = self._bucket_wait(self._tokens, self.rate, min(frames, self.size))
                 wait = ceiling
                 if background:
                     wait = max(wait, self._brake_wait(),
                                self._bucket_wait(self._background_tokens,
                                                  self._background_rate))
                 if wait <= MIN_WAIT:
-                    self._tokens -= 1.0
+                    self._tokens -= frames
                     if background:
                         self._background_tokens -= 1.0
                     self._last_release = self._clock()
@@ -592,7 +596,8 @@ class Gateway:
 
     async def send(self, frame: str, wait_ready: float = WAIT_READY,
                    timeout: float | None = None, quiet: bool = False,
-                   background: bool = False) -> bool | None:
+                   background: bool = False, impulse: Impulse | None = None,
+                   urgent: bool = False) -> bool | None:
         """Send one frame on the command session.
 
         ``True`` = acknowledged, ``False`` = refused, ``None`` = no answer or
@@ -602,15 +607,18 @@ class Gateway:
         up waiting for their answer sooner (:data:`BACKGROUND_TIMEOUT`) so a
         silent one cannot hold a command behind the session's send lock.
         ``timeout`` overrides that choice.
+
+        ``impulse`` marks the start of a motor impulse and ``urgent`` its stop:
+        the start pays for both, and the stop goes out when it is due.
         """
         if not await self._wait_ready(frame, wait_ready):
             return None
-        await self._pacing.take(background)
+        await self._pacing.take(background, 0 if urgent else 2 if impulse else 1)
         self.sent += 1
         if timeout is None:
             timeout = BACKGROUND_TIMEOUT if background else COMMAND_TIMEOUT
         try:
-            result = await self._command.send(frame, timeout, quiet)
+            result = await self._command.send(frame, timeout, quiet, impulse, urgent)
         except (OwnError, OSError) as err:
             # A broken link is no sign of a busy bus: nothing is booked.
             self._log_send_failure(frame, err)

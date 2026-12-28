@@ -8,10 +8,12 @@ protocol code stays as it is.
 
 from __future__ import annotations
 
+from typing import Any
+
 from ..devices.base import Entity
-from ..devices.climate import Climate, ThermoActuator
+from ..devices.climate import CENTRAL_UNIT, Climate, ThermoActuator
 from ..devices.cover import Cover
-from ..devices.events import DryContact
+from ..devices.events import CONTACT_PREFIX, DryContact
 from ..devices.light import Light, Switch
 from ..devices.lightmgmt import BmseSensor
 from ..devices.sensors import EnergyMeter
@@ -26,14 +28,32 @@ _COVER_STATES = {"open": "offen", "closed": "geschlossen", "opening": "öffnet",
                  "closing": "schließt"}
 
 
+def row_key(section: str, item: dict[str, Any]) -> str:
+    """``section|address`` - what a row is called between page and add-on.
+
+    Actuator 1 of zone 8 and actuator 1 of zone 9 are both written "1", and so
+    are contact 1 and IR interface 1.  There the rest of the bus address belongs
+    to the name, or one row would show - and hide - the device of the other.
+    The page names its rows by the same rule (``key`` in index.html).
+    """
+    where = str(item.get("where") or "")
+    if section == ThermoActuator.section:
+        where = f"{str(item.get('zone') or '').strip() or CENTRAL_UNIT}#{where}"
+    elif section == DryContact.section:
+        prefix = str(item.get("bus_prefix") or CONTACT_PREFIX)
+        if prefix != CONTACT_PREFIX:
+            where = f"{prefix}#{where}"
+    return f"{section}|{where}"
+
+
 def device_key(entity: Entity) -> str:
-    """``section|address`` as the page knows the row of this entity."""
-    return f"{entity.section}|{entity.to_config().get('where', entity.where)}"
+    """What the page calls the row of this entity."""
+    return row_key(entity.section, entity.to_config())
 
 
 def _reported(entity: Entity) -> bool:
-    """Contacts and heating actuators note themselves whether a state arrived:
-    a frame that carried none (a request passing by) is no report."""
+    """Contacts, shutters and heating actuators note themselves whether a state
+    arrived: a frame that carried none (a request passing by) is no report."""
     return bool(getattr(entity, "_known", entity.heard))
 
 
@@ -52,7 +72,7 @@ def state_text(entity: Entity) -> str:
             return ""
         return "an" if entity.is_on else "aus"
     if isinstance(entity, Cover):
-        if not entity.heard:
+        if not _reported(entity):
             return ""
         text = _COVER_STATES.get(entity.state, entity.state)
         # No number while it travels: the position is only fetched when the

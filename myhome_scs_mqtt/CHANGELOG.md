@@ -1,5 +1,167 @@
 # Changelog
 
+## 1.28.1
+
+Fehlerbehebungen für Rollläden, Raffstores, Heizung, Warteschlange und
+Weboberfläche. An den Optionen, den MQTT-Topics und den `unique_id`s ändert sich
+nichts – einzige Ausnahme sind Geräte, bei denen in der Gerätedatei ein Schlüssel
+ohne Wert steht (siehe Gerätedatei).
+
+Rollläden:
+
+- **Umkehren während der Fahrt geht wieder.** Seit 1.27.0 war in Home Assistant
+  der Pfeil in die Gegenrichtung gesperrt, bis der Rollladen stand: Die Position
+  blieb auf 100 % bzw. 0 %, und dort gilt er als ganz offen bzw. ganz zu. Jetzt
+  steht dort vom Losfahren an 99 % bzw. 1 %.
+- **Eine kurze Überlastung des Gateways macht Rollläden nicht mehr für eine
+  Viertelstunde „nicht verfügbar“.** Fragen, die das Add-on während und nach
+  einer Fahrt stellt, zählen nicht mehr für das Stilllegen einer Adresse, ebenso
+  wenig die Wiederholungen eines Lamellen-Impulses.
+- **Geduldiger nach dem Halt:** Lehnt das Gateway die Frage nach der Position ab,
+  kommt sie noch viermal statt einmal, mit Pausen von 3, 6, 12 und 24 Sekunden.
+  Bisher stand ein geschlossener Rollladen dann bis zur nächsten Abfragerunde als
+  offen da. Ebenso behoben: „offen, 2–4 %“ nach Fahrten von gut 30 Sekunden.
+- **Wer am Wandtaster stoppt oder umkehrt, hat das letzte Wort.** Wurde ein
+  Rollladen auf dem Weg zu einer Position von Hand angehalten oder in die
+  Gegenrichtung gefahren, schickte ihn das Add-on trotzdem wieder zum alten Ziel,
+  kaum dass er stand. Fuhr es die Position selbst an, fragte es noch drei Minuten
+  lang jede Sekunde nach und hielt den Rollladen an der alten Stelle an, wenn ihn
+  inzwischen jemand weiterfahren ließ. **Eine Automation, die auf den
+  Zentraltaster hin mehreren Rollläden eine Position gibt, sollte deshalb zwei bis
+  drei Sekunden warten** (Tab Dokumentation, Kapitel 9). Bei einer Szene für das
+  ganze Haus stehen die Befehle einige Sekunden in der Warteschlange: Wer in dieser
+  Zeit stoppt, muss es noch einmal tun, sobald der Rollladen wieder fährt.
+- **Ein neues Ziel während der Fahrt gilt.** Bei Aktoren, die das Add-on immer
+  selbst anfährt (`position_control: software`), fuhr der Rollladen zum alten Ziel
+  weiter, wenn das neue genau dort lag, wo er gerade vorbeikam.
+- **Am Ziel vorbei kommt er zurück.** Fährt das Add-on eine Position selbst an und
+  ist der Bus gerade überlastet, sah es den Rollladen manchmal erst wieder, als er
+  längst vorbei war, und ließ ihn dort stehen. Jetzt fährt er einmal zurück – auch
+  wenn die gespeicherte Position nicht mehr gestimmt hatte.
+- **Ein abgelehnter Fahrbefehl zu einer Zwischenstellung** wird wiederholt, statt
+  nach zehn Sekunden aufzugeben.
+- **Mehrere Rollläden zugleich auf eine Zwischenstellung:** Muss das Add-on sie
+  selbst anfahren, weil ihr Aktor den Befehl nur quittiert, setzen sich jetzt alle
+  nach wenigen Sekunden in Bewegung. Bisher warteten die übrigen, bis der erste am
+  Ziel war. Dafür kann ab etwa fünf zugleich der Halt 5 bis 15 Prozent neben dem
+  Ziel liegen, bei schnellen Motoren (volle Fahrt in höchstens 15 Sekunden) auch
+  20 und mehr: Mehr Frames verträgt der Bus nicht.
+- **Neustart während einer Fahrt:** Ein Rollladen ohne Positionsmeldung stand
+  danach als „geschlossen“ da, auch wenn er gerade aufgefahren war. Mit
+  eingetragener Fahrzeit oder `position_feedback: true` blieb er auf „öffnet“ bzw.
+  „schließt“ stehen. Ein Aktor mit Fahrzeit und die Lamellen wissen jetzt auch
+  nach einem Neustart, wo sie stehen; bisher begannen sie immer bei 50 %.
+- **Ein Positionsbefehl bleibt nicht mehr liegen.** War die Stopp-Meldung der
+  Fahrt davor verloren gegangen, fuhr mancher Rollladen erst Minuten später los,
+  aus heiterem Himmel. Jetzt fragt das Add-on gleich nach, und spätestens nach
+  drei Minuten verfällt der Befehl. Ging die Startmeldung verloren, fragt es beim
+  Halt einmal nach, statt bis zur nächsten Abfragerunde den alten Stand zu zeigen.
+- **0 % und 100 % laufen bis in die Endlage.** Fährt das Add-on eine Position
+  selbst an, hielt es bisher schon bei 1 % bzw. 99 % an, und das letzte Prozent
+  ließ sich danach nicht mehr nachholen.
+- **Aktoren mit eingetragener Fahrzeit (`travel_time`)** fahren sofort los. Bisher
+  wartete das Add-on bei jeder Zwischenstellung erst sechs bis sieben Sekunden auf
+  eine Antwort, die so ein Aktor nie gibt. Sie werden nicht mehr nach zehn Minuten
+  „nicht verfügbar“, Zwischenstellungen brechen nicht mehr nach zehn Sekunden ab,
+  und ein Halt erscheint sofort. Meldet der Aktor seine Position selbst, gilt die
+  Meldung und nicht die Uhr. „Offen, 0 %“ gibt es nicht mehr.
+- **Aktoren ohne Positionsmeldung** wurden mit jeder Abfragerunde „geschlossen“,
+  auch wenn sie offen waren. Jetzt bleibt der Zustand der letzten Fahrt stehen,
+  und ein neues Gerät hat vor der ersten Fahrt gar keinen. **Steht ein solcher
+  Rollladen nach dem Update noch falsch da, einmal öffnen oder schließen** –
+  danach stimmt die Anzeige. Geht die Stopp-Meldung verloren, bleibt er höchstens
+  drei Minuten auf „öffnet“ bzw. „schließt“ stehen, auch wenn die Abfragerunde
+  abgeschaltet ist. Steht in der Gerätedatei für so einen Aktor trotzdem
+  `position_feedback: true`, blieb er nach dem Schließen „offen“; auch das stimmt
+  jetzt.
+
+Raffstores (Lamellen):
+
+- **Szenen mit Höhe und Lamellen** funktionieren. Home Assistant schickt beides
+  zugleich, und der kurze Motorimpuls für die Lamellen beendete die Fahrt, kaum
+  dass sie begonnen hatte. Jetzt drehen sich die Lamellen gut zwei Sekunden nach
+  dem Halt.
+- **Der Winkel stimmt auch, wenn viel los ist.** Die Dauer des Impulses zählte ab
+  dem Befehl und nicht ab dem Augenblick, in dem er hinausging. Waren mehrere
+  Raffstores zugleich an der Reihe oder schaltete dieselbe Szene noch ein paar
+  Lichter, drehten sich die Lamellen zu weit oder gar nicht. Lehnt das Gateway den
+  Impuls oder seinen Stopp ab, wiederholt ihn das Add-on. Lässt er sich gar nicht
+  starten, zeigt Home Assistant den alten Winkel und nicht den gewünschten.
+- **Kurzes Tippen am Wandtaster** dreht die Lamellen nur ein Stück. Bisher galten
+  sie danach als ganz offen oder ganz zu, und der nächste Winkel aus Home
+  Assistant lag um ebenso viel daneben. Ebenso, wenn jemand sie mitten in der
+  Drehung stoppt.
+- **Fährt der Raffstore gleich nach einem Lamellen-Befehl**, aus Home Assistant
+  oder am Wandtaster, bemerkt das Add-on die Fahrt, sobald die Drehung (höchstens
+  `tilt_time`) vorbei ist. Bisher konnte „offen“ stehen bleiben, obwohl er längst
+  unten war.
+
+Heizung:
+
+- **Luftfeuchtigkeit und Lüfterstufe verschwinden nicht mehr mit jedem Neustart.**
+  Das Add-on hielt die beiden Sensoren für Reste eines entfernten Geräts und nahm
+  sie aus Home Assistant, bis die Zone wieder geantwortet hatte. Jetzt bleiben sie
+  mit dem letzten Wert stehen, ebenso der Lüfterregler am Thermostat.
+- **Nach einem Neustart zeigt keine Zone mehr „Heizen, 20 °C“**, bis der
+  Thermostat geantwortet hat. Wer sie in diesen ersten ein, zwei Minuten
+  einschaltete, schrieb dem Thermostat außerdem 20 °C als Sollwert statt des
+  eingestellten.
+
+Warteschlange und Neustart:
+
+- **Licht wartet nicht mehr auf Rollläden.** Halten viele zugleich an, überholen
+  Befehle jetzt die Fragen nach der Position. Bei 40 Rollläden verzögerte das
+  einen Lichtschalter um bis zu sechs Sekunden.
+- Lehnt das Gateway die Frage nach einer Position ab, die auch in der Abfragerunde
+  an der Reihe gewesen wäre, wird sie dort nachgeholt statt vergessen.
+- **Reißt die Verbindung zum Gateway während einer Abfragerunde ab**, fragt das
+  Add-on danach auch die Geräte noch einmal, die schon an der Reihe gewesen waren.
+  Bisher zeigten sie bis zur nächsten Runde den alten Stand, bei
+  `poll_interval: 0` auf Dauer.
+- **Nach einem Neustart von Home Assistant** meldet das Add-on ein Gerät, von dem
+  es selbst noch nichts gehört hat, nicht mehr als „aus“. Der letzte bekannte
+  Zustand bleibt stehen. (Bewegungsmelder ausgenommen: Sie beginnen mit „keine
+  Bewegung“.)
+
+Weboberfläche:
+
+- **+ übernehmen** trägt einen CEN-Taster nicht mehr als CEN+ ein und bietet
+  einen Schaltaktor aus der Liste nicht noch einmal als Licht an.
+- **Schalten** und der Zustand daneben gehören zu der Adresse, die im Feld steht.
+  Wurde sie geändert, schaltete der Knopf weiter die alte Lampe.
+- **Heizungsaktoren und Kontakte mit gleicher Nummer** (Aktor 1 in zwei Zonen)
+  werden beim Zustand, beim Entfernen und beim Zurückholen auseinandergehalten.
+- Ein entfernter **Schaltaktor** kommt nicht mehr als Licht zurück.
+- Der **Bus-Mitschnitt** läuft nach **Leeren** und einem Neustart weiter, statt
+  leer zu bleiben. Wiederholt sich ein Frame, steht dort die Uhrzeit des letzten,
+  und nach **Leeren** erscheint er wieder, sobald er noch einmal kommt.
+- **Zwei Fenster zugleich:** Was im einen gespeichert wird, übernimmt das andere
+  jetzt auch dann, wenn dort noch Änderungen offen sind. Bisher schrieb dessen
+  nächstes Speichern den alten Stand zurück. Das gilt auch für eine Zeile, die
+  dort entfernt und wieder zurückgeholt wurde.
+- Eine Zeile, die gleich nach dem Speichern wieder entfernt wird, kommt nicht mehr
+  zurück.
+- Neue Zeilen erscheinen auch, wenn im **Suchfeld** noch etwas steht.
+- Eine Adresse, die in einem zweiten Fenster wieder zugelassen wurde, verschwindet
+  nicht mehr, sobald das erste speichert.
+- Ein eigenes Feld mit einem Datum in der Gerätedatei (`montiert: 2024-05-01`)
+  lässt die Seite nicht mehr leer, auch nicht als Schlüssel (`2024-05-01: Motor`).
+
+Gerätedatei:
+
+- **Ein Schlüssel ohne Wert gilt als nicht angegeben** (`who:`, `bus_prefix:`,
+  `kind:`, `dimmer_speed:`). Bisher entstanden daraus Adressen und Befehle, die es
+  nicht gibt. Eine Pumpe mit leerem `zone:` gehört zur Zentrale (Zone 0). **Ein
+  CEN-Taster mit leerem `kind:` braucht jetzt `kind: cen`**, sonst gilt er als
+  CEN+ und reagiert nicht mehr; bisher wirkte das leere Feld als CEN.
+- `tilt_time: no` gilt nicht mehr als Fehler, der das Speichern sperrt.
+
+Zu den deutschen Namen aus 1.28.0: Wer die Geräteliste früher schon gespeichert
+hat, behält die Namen, die in der Gerätedatei stehen – auch englische Vorgaben wie
+„Light 12“. Ein geleertes Namensfeld ergibt den deutschen Namen. Geräte, die das
+Add-on selbst erkannt hat und die nie gespeichert wurden, heißen jetzt alle
+deutsch; Dimmer und Rollläden mit Positionsmeldung waren englisch geblieben.
+
 ## 1.28.0
 
 Auftritt, Optionen, Dokumentation und Sprache. Am Bus, an den MQTT-Topics und an

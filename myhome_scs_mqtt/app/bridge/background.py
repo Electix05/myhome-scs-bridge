@@ -2,7 +2,9 @@
 
 * :class:`Outbox` - two lanes in one queue.  What a person just asked for goes
   first; the periodic refresh waits.  Sharing one lane let a command sit behind
-  fifty status requests - measured at 42 seconds.
+  fifty status requests - measured at 42 seconds.  What the entities ask on
+  their own account shares the lane of the commands, but lets them pass.  A
+  third lane is for the frame whose moment has come: the stop of a motor impulse.
 * Each lane has its own sender, and it hands its lane to the gateway one frame
   at a time.  How fast frames may leave - hard ceiling, command reserve and
   adaptive brake - is decided by :class:`~..own.gateway.BusPacing` alone; the
@@ -26,6 +28,7 @@ from typing import Callable, Protocol
 
 from ..own import messages as msg
 from ..own.gateway import RepeatLimiter
+from ..own.session import Impulse, Outcome
 from .registry import Registry
 
 _LOGGER = logging.getLogger(__name__)
@@ -56,8 +59,12 @@ class GatewayLink(Protocol):
     unanswered: int
     brake_gap: float
 
-    async def send(self, frame: str, *, quiet: bool = False,
-                   background: bool = False) -> bool | None: ...
+    async def send(self, frame: str, *, quiet: bool = False, background: bool = False,
+                   impulse: Impulse | None = None, urgent: bool = False) -> bool | None: ...
+
+
+# The lanes.  The first two are what ``background`` says.
+COMMANDS, BACKGROUND, URGENT = range(3)
 
 
 @dataclass(frozen=True)
@@ -69,38 +76,64 @@ class QueuedFrame:
     # refresh round (see refresh_all): only the first one counts towards
     # silencing that address.  A heating zone alone asks up to six different
     # things per round, and a busy gateway refuses "in rows" (WISSEN.md
-    # "Buslast") - three of those six must not look like a dead zone.
+    # "Buslast") - three of those six must not look like a dead zone.  False as
+    # well for what an entity asks on its own account (Entity.ask) or repeats
+    # by itself (Entity.send_impulse).
     countable: bool = True
     # When the frame was queued (monotonic clock) - for the latency in the log.
     queued_at: float = field(default=0.0, compare=False)
+    # A question, no command.
+    request: bool = False
+    # It took the place of the same question of the refresh round.
+    overtook: bool = False
+    # The start of a motor impulse, and its stop - which waits for nobody.
+    impulse: Impulse | None = field(default=None, compare=False)
+    urgent: bool = False
+    # Whoever queued it wants to know what became of it.
+    done: Outcome | None = field(default=None, compare=False)
 
 
 class Outbox:
-    """Frames waiting for the bus, in two lanes."""
+    """Frames waiting for the bus, in their lanes."""
 
     def __init__(self, max_background: int = MAX_BACKGROUND_FRAMES,
                  clock: Callable[[], float] = time.monotonic) -> None:
         self._foreground: deque[QueuedFrame] = deque()
         self._background: deque[QueuedFrame] = deque()
+        self._urgent: deque[QueuedFrame] = deque()
         self._max_background = max_background
         self._clock = clock
         # One signal per lane: each lane has its own sender, so a command is
         # never stuck behind a refresh frame that waits for the brake.
-        self._waiting = {False: asyncio.Event(), True: asyncio.Event()}
+        self._waiting = {COMMANDS: asyncio.Event(), BACKGROUND: asyncio.Event(),
+                         URGENT: asyncio.Event()}
         self._log = RepeatLimiter(_LOGGER)
         self.dropped = 0
 
     def qsize(self, background: bool | None = None) -> int:
-        """How many frames wait: in one lane, or in both."""
+        """How many frames wait: in one of the two lanes, or altogether."""
         if background is None:
-            return len(self._foreground) + len(self._background)
+            return len(self._foreground) + len(self._background) + len(self._urgent)
         return len(self._background if background else self._foreground)
 
+    def commands(self) -> int:
+        """How many commands wait - without the questions behind them."""
+        return sum(not item.request for item in self._foreground)
+
     def put(self, frame: str, probe: bool = False, background: bool = False,
-            countable: bool = True) -> None:
-        if self._is_request(frame) and self._already_queued(frame, background):
+            countable: bool = True, impulse: Impulse | None = None,
+            urgent: bool = False, done: Outcome | None = None) -> None:
+        if urgent:
+            self._urgent.append(QueuedFrame(frame, countable=countable, urgent=True,
+                                            queued_at=self._clock(), done=done))
+            self._waiting[URGENT].set()
             return
-        item = QueuedFrame(frame, probe, background, countable, self._clock())
+        request = self._is_request(frame)
+        if request and self._already_queued(frame, background):
+            return
+        item = QueuedFrame(frame, probe, background, countable, self._clock(), request,
+                           overtook=not background and self._overtake(frame),
+                           impulse=impulse, done=done)
         if background:
             if len(self._background) >= self._max_background:
                 lost = self._background.popleft()
@@ -109,9 +142,14 @@ class Outbox:
                               "the gateway cannot keep up - dropping queued request %s",
                               lost.frame)
             self._background.append(item)
-        else:
+        elif request:
             # Commands and what entities ask for are never dropped.
             self._foreground.append(item)
+        else:
+            # A command passes the questions that wait: forty shutters stopped
+            # at once ask forty times where they stand, and the light somebody
+            # switches now would come after all of them.
+            self._foreground.insert(self.commands(), item)
         self._waiting[background].set()
 
     @staticmethod
@@ -123,17 +161,20 @@ class Outbox:
 
         While the gateway is away, sensors and shutters keep asking every few
         seconds; without this, thousands of stale requests would flood the bus
-        once it is back.  A foreground request takes the place of an equal one
-        in the background lane, so a drive is not held up by the refresh.
+        once it is back.
         """
-        if any(item.frame == frame for item in self._foreground):
-            return True
+        return (any(item.frame == frame for item in self._foreground)
+                or background and any(item.frame == frame for item in self._background))
+
+    def _overtake(self, frame: str) -> bool:
+        """Take the place of the same request in the background lane, if it waits.
+
+        So a drive is not held up by the refresh.
+        """
         for item in self._background:
             if item.frame == frame:
-                if background:
-                    return True
                 self._background.remove(item)
-                return False
+                return True
         return False
 
     def clear_background(self) -> int:
@@ -148,7 +189,7 @@ class Outbox:
         self._background.clear()
         return count
 
-    async def get(self, background: bool = False) -> QueuedFrame:
+    async def get(self, lane: int = COMMANDS) -> QueuedFrame:
         """The next frame of one lane; waits while that lane is empty.
 
         Each lane is drained by its own sender.  Sharing one sender would undo
@@ -156,11 +197,11 @@ class Outbox:
         refresh frame in its hands, a command can only watch (measured
         24.09.2026 - switching took seconds while a refresh was braked).
         """
-        lane = self._background if background else self._foreground
-        while not lane:
-            self._waiting[background].clear()
-            await self._waiting[background].wait()
-        return lane.popleft()
+        frames = (self._foreground, self._background, self._urgent)[lane]
+        while not frames:
+            self._waiting[lane].clear()
+            await self._waiting[lane].wait()
+        return frames.popleft()
 
 
 class BackgroundTasks:
@@ -189,6 +230,9 @@ class BackgroundTasks:
         self._tick_interval = tick_interval
         self._clock = clock
         self._refresh_task: asyncio.Task[None] | None = None
+        # The running round: what it still has to ask, and what it has asked.
+        self._to_ask: deque[tuple[str, bool]] = deque()
+        self._asked: list[tuple[str, bool]] = []
         self._load: deque[tuple[float, int, int]] = deque(maxlen=LOAD_SAMPLES)
         self._log = RepeatLimiter(_LOGGER)
 
@@ -199,8 +243,23 @@ class BackgroundTasks:
         """Put a frame on the way to the bus (this is ``Context.send``)."""
         self.outbox.put(frame, probe=probe, background=background, countable=countable)
 
+    def queue_impulse(self, frame: str, impulse: Impulse, done: Outcome) -> None:
+        """The start of a motor impulse (this is ``Context.send_impulse``).
+
+        Refused, it is repeated without anybody asking for it, and so is its
+        stop.  One order must not count as many: no refusal of theirs does.
+        """
+        self.outbox.put(frame, countable=False, impulse=impulse, done=done)
+
+    def send_now(self, frame: str, done: Outcome) -> None:
+        """Its stop, past everything that waits (``Context.send_now``)."""
+        self.outbox.put(frame, countable=False, urgent=True, done=done)
+
     def queue_depth(self) -> int:
         return self.outbox.qsize()
+
+    def commands_waiting(self) -> int:
+        return self.outbox.commands()
 
     def drop_queued_requests(self) -> int:
         """Forget the queued requests (after a bus scan); returns how many."""
@@ -213,16 +272,28 @@ class BackgroundTasks:
         """Run sender, poller and ticker until cancelled."""
         try:
             async with asyncio.TaskGroup() as group:
-                group.create_task(self._sender(False), name="bridge-sender")
-                group.create_task(self._sender(True), name="bridge-sender-background")
+                group.create_task(self._sender(COMMANDS), name="bridge-sender")
+                group.create_task(self._sender(BACKGROUND), name="bridge-sender-background")
+                group.create_task(self._sender(URGENT), name="bridge-sender-urgent")
                 group.create_task(self._poller(), name="bridge-poller")
                 group.create_task(self._ticker(), name="bridge-ticker")
         finally:
             await self.stop_refresh()
 
-    def start_refresh(self) -> None:
-        """Ask every device for its state - unless a refresh is still running."""
-        if self._refresh_task is not None and not self._refresh_task.done():
+    def start_refresh(self, again: bool = False) -> None:
+        """Ask every device for its state - unless a refresh is still running.
+
+        ``again``: the link was gone, and nobody heard what was switched
+        meanwhile.  A running round then asks those it has asked already once
+        more: the general request right away, it brings all the lights at once,
+        and the others at its end.  Starting over, a link that breaks every
+        minute would never let it get to the last ones.
+        """
+        if self.refreshing:
+            if again:
+                self._to_ask.extendleft(self._asked[:1])
+                self._to_ask.extend(self._asked[1:])
+                self._asked.clear()
             _LOGGER.debug("A refresh is still running - skipping this round")
             return
         self._refresh_task = asyncio.create_task(self.refresh_all(), name="bridge-refresh")
@@ -297,7 +368,11 @@ class BackgroundTasks:
                           "that is more than half of poll_interval (%ds). A longer "
                           "interval would keep the bus quieter.",
                           len(frames), len(frames) * pace, 1 / pace, self.poll_interval)
-        for frame, countable in frames:
+        self._to_ask = deque(frames)
+        self._asked = []
+        while self._to_ask:
+            frame, countable = self._to_ask.popleft()
+            self._asked.append((frame, countable))
             self.queue_frame(frame, probe=frame in probes, background=True,
                              countable=countable)
             await asyncio.sleep(pace)
@@ -330,21 +405,34 @@ class BackgroundTasks:
         if not task.cancelled() and task.exception() is not None:
             _LOGGER.error("The refresh failed", exc_info=task.exception())
 
-    async def _sender(self, background: bool) -> None:
+    async def _send(self, item: QueuedFrame) -> bool | None:
+        result = None
+        try:
+            # The lane travels with the frame: only background traffic waits
+            # for the brake and for the command reserve.
+            result = await self.gateway.send(item.frame, quiet=item.probe,
+                                             background=item.background,
+                                             impulse=item.impulse, urgent=item.urgent)
+        finally:
+            if item.done is not None:
+                item.done(result)
+        return result
+
+    async def _sender(self, lane: int) -> None:
         # One sender per lane.  No pause in here: the gateway's BusPacing
         # decides how fast frames leave, for this queue and the bus scan alike.
         while True:
-            item = await self.outbox.get(background)
+            item = await self.outbox.get(lane)
             picked = self._clock()
             try:
-                # The lane travels with the frame: only background traffic
-                # waits for the brake and for the command reserve.
-                result = await self.gateway.send(item.frame, quiet=item.probe,
-                                                 background=item.background)
+                result = await self._send(item)
             except Exception:  # noqa: BLE001 - outermost loop: the queue must keep moving
                 _LOGGER.exception("Unexpected error while sending %s", item.frame)
                 continue
             self._book_answer(item, result)
+            if result is False and item.overtook:
+                # Refused here, the question of the round would be lost with it.
+                self.queue_frame(item.frame, background=True, countable=False)
             # The latency from a click to the bus, split into waiting in the
             # queue and waiting for the bus limit, brake and answer.
             _LOGGER.debug("sent %s after %.2fs in the queue, %.2fs until: %s",

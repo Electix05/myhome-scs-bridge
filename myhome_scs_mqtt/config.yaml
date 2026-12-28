@@ -1,5 +1,5 @@
 name: MyHome SCS Bridge
-version: "1.28.0"
+version: "1.28.1"
 slug: myhome_scs_bridge
 description: >-
   BTicino/Legrand MyHome SCS über OpenWebNet in Home Assistant einbinden -

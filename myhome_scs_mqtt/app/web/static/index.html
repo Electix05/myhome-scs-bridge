@@ -209,11 +209,16 @@ let SCHEMA = {}, DATA = {}, dirty = false;
 // every device it finds; a save from a list that is behind would write those
 // devices away, so the list is brought up to date first (see syncDevices).
 let REVISION;
-// The address every row was loaded with, and the rows removed by hand - so
-// bringing the list up to date neither doubles a row whose address was
-// changed nor brings back one that was just removed.
+// What every row was called when it was loaded (see "key"), and the rows
+// removed by hand - so bringing the list up to date neither doubles a row whose
+// address was changed nor brings back one that was just removed.
 const ORIGIN = new WeakMap();
 const REMOVED = new Set();
+// ... and how it looked then: a row nobody touched here follows the add-on's.
+const LOADED = new WeakMap();
+const cameAs = (item, name) => {
+  ORIGIN.set(item, name); LOADED.set(item, JSON.stringify(item)); };
+const untouched = (item) => LOADED.get(item) === JSON.stringify(item);
 let notesShown = '';
 // Devices the add-on found on the bus that nobody has saved yet ("section|address").
 let NEW = new Set();
@@ -222,11 +227,15 @@ let PROBLEMS = [];
 let checkTimer, checkRun = 0;
 // The bus monitor: what the add-on last sent, whether the view stands still,
 // and the number of the last frame that was cleared away.
-let FRAMES = [], paused = false, clearedUpTo = 0, framesShown = '';
+let FRAMES = [], paused = false, framesShown = '';
+// The newest line when the monitor was cleared, and how often it had come.
+let cleared = {id: 0, count: 0};
 let tilesShown = '', wasScanning = false;
 // Addresses the automatic discovery leaves alone ("section|address"), as the
 // add-on holds them.  Rows removed here join them with the next save.
 let IGNORED = new Set();
+// ... and those allowed again here, until that is saved.
+const ALLOWED = new Set();
 // The rows removed since the list was loaded - until the next save they can
 // simply be put back.
 const TRASH = new Map();
@@ -305,50 +314,85 @@ function adoptTheme() {
   } catch (e) { /* not inside Home Assistant */ }
 }
 
-const key = (section, where) => section + '|' + String(where == null ? '' : where);
+// What a row is called between this page and the add-on - the same rule as
+// row_key() there.  Actuator 1 of zone 8 and of zone 9 are both written "1",
+// and so are contact 1 and IR interface 1: there the rest of the bus address
+// belongs to the name.
+const key = (section, item) => {
+  let where = String(item.where || '');
+  if (section === 'pumps') where = (String(item.zone || '').trim() || '0') + '#' + where;
+  if (section === 'binary_sensors' && item.bus_prefix && String(item.bus_prefix) !== '3')
+    where = item.bus_prefix + '#' + where;
+  return section + '|' + where;
+};
 const found = (n) => n === 1 ? 'Ein neu erkanntes Gerät steht jetzt in der Liste.' :
   n + ' neu erkannte Geräte stehen jetzt in der Liste.';
 
 function adopt(data) {
   DATA = data;
   REMOVED.clear();
+  ALLOWED.clear();
   TRASH.clear();
   PROBLEMS = [];            // the add-on's own list has nothing wrong with it
-  for (const items of Object.values(DATA))
-    for (const item of items) ORIGIN.set(item, String(item.where || ''));
+  for (const [section, items] of Object.entries(DATA))
+    for (const item of items) cameAs(item, key(section, item));
 }
 
-// Take over the devices the add-on knows and this page does not; what was
-// edited here stays as it is.  Returns how many rows were added.
-function merge(fresh) {
-  let added = 0;
+// Take over what the add-on knows and this page does not: devices found on the
+// bus, and what another window has saved.  What was edited here stays as it is.
+// Returns how many rows were added, and whether anything changed at all.
+function merge(fresh, ignored) {
+  let added = 0, moved = false;
   for (const [section, items] of Object.entries(fresh)) {
     const mine = DATA[section] = DATA[section] || [];
     for (const item of items) {
-      const where = String(item.where || '');
-      if (REMOVED.has(key(section, where))) continue;
-      if (mine.some(i => ORIGIN.get(i) === where || String(i.where || '') === where)) continue;
-      ORIGIN.set(item, where);
-      mine.push(item);
-      added++;
+      const name = key(section, item);
+      if (REMOVED.has(name)) {
+        // Brought back, it follows the add-on like any row nobody has edited here.
+        const gone = TRASH.get(name);
+        if (gone && untouched(gone)) { cameAs(item, name); TRASH.set(name, item); }
+        continue;
+      }
+      const at = mine.findIndex(i => ORIGIN.get(i) === name || key(section, i) === name);
+      if (at >= 0 && (!untouched(mine[at]) ||
+                      JSON.stringify(mine[at]) === JSON.stringify(item))) continue;
+      cameAs(item, name);
+      if (at < 0) added++;
+      mine[at < 0 ? mine.length : at] = item;
+      moved = true;
     }
   }
-  return added;
+  for (const [section, items] of Object.entries(DATA)) {
+    // Missing over there and hidden: somebody removed it.  Hidden alone says
+    // nothing - a restored backup lists the address all the same - and a row
+    // that was fetched back here stays as well.
+    const theirs = new Set((fresh[section] || []).map(item => key(section, item)));
+    const removedThere = (item) => {
+      const name = ORIGIN.get(item);
+      return ignored.has(name) && !theirs.has(name) && !ALLOWED.has(name) && untouched(item);
+    };
+    DATA[section] = items.filter(item => !removedThere(item));
+    moved = moved || DATA[section].length < items.length;
+  }
+  return {added, moved};
 }
 
 // The add-on's list has moved on.  Without changes of our own we simply show
 // the new one; with changes the newly found devices join them.
 async function syncDevices() {
   const inventory = await api('api/inventory');
-  let added = 0;
-  if (dirty) added = merge(inventory.devices);
-  else { adopt(inventory.devices); IGNORED = new Set(inventory.ignored || []); }
+  let added = 0, moved = true;
+  // Another window may have hidden an address or allowed one again.
+  IGNORED = new Set(inventory.ignored || []);
+  if (dirty) ({added, moved} = merge(inventory.devices, IGNORED));
+  else adopt(inventory.devices);
   REVISION = inventory.revision;
   NEW = new Set(inventory.new);
-  // Not while somebody types and nothing was added: building the tables anew
-  // takes the cursor out of the field.
-  if (!dirty || added) render();
-  if (added) checkSoon();
+  // Not while somebody types and nothing moved: building the tables anew takes
+  // the cursor out of the field.
+  if (moved) render();
+  else showIgnored();
+  if (dirty && moved) checkSoon();
   return added;
 }
 
@@ -436,7 +480,7 @@ function render() {
     add.style.marginTop = '10px';
     add.textContent = '+ Gerät';
     add.onclick = () => { (DATA[section] = DATA[section] || []).push({where: '', name: ''});
-      touched(); render(); };
+      endSearch(); touched(); render(); };
     body.appendChild(add);
     if (!items.length) body.querySelector('table').style.display = 'none';
     root.appendChild(card);
@@ -460,7 +504,7 @@ function paintLive() {
     const label = td.querySelector('span');
     label.textContent = text || '–';
     label.className = /^(an|ausgelöst|läuft|öffnet|schließt)/.test(text) ? 'on' : '';
-    label.title = known ? (text ? '' : 'Von diesem Gerät kam noch nichts über den Bus') :
+    label.title = known ? (text ? '' : 'Kein Zustand bekannt') :
       'Dieses Gerät kennt das laufende Add-on noch nicht – erst speichern und neu starten';
     td.querySelector('button').hidden = !LIVE.testable.includes(td.dataset.live);
   });
@@ -494,15 +538,22 @@ function applySearch() {
   });
 }
 
+// A row that was just added, or that has something wrong with it, must not stay
+// hidden behind what somebody was looking for.
+function endSearch() {
+  document.getElementById('search').value = '';
+  applySearch();
+}
+
 // ------------------------------------------------------ ignored addresses
 // A device removed from the list would be created again the next time it
 // speaks on the bus.  So removing a row also tells the add-on to leave that
 // address alone - and this card is where that can be taken back.
 
 function ignoredNow() {
-  const keys = new Set([...IGNORED, ...REMOVED]);
+  const keys = new Set([...[...IGNORED].filter(k => !ALLOWED.has(k)), ...REMOVED]);
   for (const [section, items] of Object.entries(DATA))
-    for (const item of items) keys.delete(key(section, item.where));
+    for (const item of items) keys.delete(key(section, item));
   return [...keys].sort();
 }
 
@@ -537,8 +588,9 @@ function showIgnored() {
     // Removed a moment ago and not saved yet: the row itself can come back.
     back.textContent = TRASH.has(k) ? 'zurückholen' : 'wieder zulassen';
     back.onclick = () => {
-      IGNORED.delete(k); REMOVED.delete(k);
-      if (TRASH.has(k)) { (DATA[section] = DATA[section] || []).push(TRASH.get(k)); TRASH.delete(k); }
+      ALLOWED.add(k); REMOVED.delete(k);
+      if (TRASH.has(k)) { (DATA[section] = DATA[section] || []).push(TRASH.get(k)); TRASH.delete(k);
+        endSearch(); }
       touched(); render(); };
     chip.appendChild(back);
     chips.appendChild(chip);
@@ -549,13 +601,16 @@ function showIgnored() {
 }
 
 // Found on the bus and not saved by anybody yet - and still the row it was.
-const isNew = (section, item) => ORIGIN.get(item) !== undefined &&
-  NEW.has(key(section, ORIGIN.get(item)));
+const isNew = (section, item) => NEW.has(ORIGIN.get(item));
 
 function row(section, spec, item, index) {
   const tr = document.createElement('tr');
-  const set = (key, value) => {
-    if (value === '' || value === null) delete item[key]; else item[key] = value;
+  const live = cell(document.createElement('span'), 'Zustand');
+  const set = (field, value) => {
+    if (value === '' || value === null) delete item[field]; else item[field] = value;
+    // State and button belong to the address that stands in the row now.
+    live.dataset.live = key(section, item);
+    paintLive();
     touched(); };
 
   const where = document.createElement('input');
@@ -578,14 +633,12 @@ function row(section, spec, item, index) {
 
   // What the device is doing, and - for lamps and actuators - a button that
   // switches it over: the quickest way to find out which address is which lamp.
-  const state = document.createElement('span');
-  const live = cell(state, 'Zustand');
   live.className = 'live';
-  live.dataset.live = key(section, ORIGIN.get(item));
+  live.dataset.live = key(section, item);
   const test = document.createElement('button');
   test.textContent = 'Schalten'; test.hidden = true;
   test.title = 'Schaltet dieses Gerät um – so zeigt sich, welche Lampe an dieser Adresse hängt';
-  test.onclick = () => testDevice(section, ORIGIN.get(item), test);
+  test.onclick = () => testDevice(section, String(item.where || ''), test);
   live.appendChild(test);
   tr.appendChild(live);
 
@@ -634,8 +687,8 @@ function row(section, spec, item, index) {
   del.className = 'link'; del.textContent = '✕';
   del.title = 'Entfernen – die Adresse wird danach nicht mehr von selbst angelegt';
   del.onclick = () => { DATA[section].splice(index, 1);
-    if (ORIGIN.get(item)) { REMOVED.add(key(section, ORIGIN.get(item)));
-      TRASH.set(key(section, ORIGIN.get(item)), item); }
+    const name = ORIGIN.get(item);
+    if (name) { REMOVED.add(name); ALLOWED.delete(name); TRASH.set(name, item); }
     // The rows below move up by one - what was found has to move with them.
     PROBLEMS = PROBLEMS.filter(p => !(p.section === section && p.index === index))
       .map(p => p.section === section && p.index > index ? {...p, index: p.index - 1} : p);
@@ -657,6 +710,7 @@ function cell(el, label) {
 function refuseWithProblems() {
   toast((PROBLEMS.length === 1 ? 'Ein Fehler' : PROBLEMS.length + ' Fehler') +
     ' in der Geräteliste – nichts gespeichert. Die Stellen sind rot markiert.', 7000);
+  endSearch();
   const first = document.querySelector('#sections .invalid');
   if (first) first.scrollIntoView({block: 'center', behavior: 'smooth'});
 }
@@ -665,10 +719,11 @@ async function save(restart = true) {
   // Look first, with the list exactly as it stands - not with what the last
   // look half a second ago saw.
   if ((await check()).length) { refuseWithProblems(); return; }
-  const clean = {};
+  const clean = {}, names = new Map();
   for (const [section, items] of Object.entries(DATA)) {
     const kept = (items || []).filter(i => String(i.where || '').trim() !== '');
     if (kept.length) clean[section] = kept;
+    for (const item of kept) names.set(item, key(section, item));
   }
   // The rows removed here go along as addresses to leave alone from now on.
   const ignored = ignoredNow();
@@ -695,7 +750,11 @@ async function save(restart = true) {
   // Only a confirmed save may restart the add-on.
   if (!r.ok) { toast(r.error || 'Speichern fehlgeschlagen.'); return; }
   dirty = false;
+  // From now on the add-on knows the rows by these names.  Removed again before
+  // the next look at its list, a row would come back under the new one.
+  for (const [item, name] of names) cameAs(item, name);
   REMOVED.clear();
+  ALLOWED.clear();
   TRASH.clear();
   IGNORED = new Set(ignored);
   changed();
@@ -806,10 +865,16 @@ async function refresh() {
 // has text selected in it - otherwise the line somebody is reading or copying
 // would jump away every three seconds.
 
+// A frame that repeats only counts up its line: that one shows up again after
+// "Leeren", with what came since.
+const sinceCleared = () => FRAMES.filter(x => (x.id || 0) >= cleared.id)
+  .map(x => x.id === cleared.id ? {...x, count: x.count - cleared.count} : x)
+  .filter(x => x.count > 0);
+
 function showFrames(force = false) {
   const box = document.getElementById('frames');
   const filter = document.getElementById('framefilter').value.trim().toLowerCase();
-  const visible = FRAMES.filter(x => (x.id || 0) > clearedUpTo);
+  const visible = sinceCleared();
   document.getElementById('framecount').textContent = visible.length;
   const selection = window.getSelection();
   const reading = paused || box.scrollTop > 4 ||
@@ -852,13 +917,18 @@ function showFrames(force = false) {
 const frameLabel = (x) => x.section && SCHEMA[x.section] ?
   SCHEMA[x.section].label + ' ' + x.where : (x.hint || '');
 
-// An address the bus talks about and this list does not know.
+// An address the bus talks about and this list does not know.  A plain actuator
+// speaks like a lamp: one that is in the list is not offered as a lamp.
 const canTakeOver = (x) => !!(x.section && x.where && SCHEMA[x.section] &&
-  !(DATA[x.section] || []).some(i => String(i.where || '') === x.where));
+  !(DATA[x.section] || []).some(i => key(x.section, i) === key(x.section, x)) &&
+  !(x.section === 'lights' && (DATA.switches || []).some(i =>
+    String(i.where || '') === x.where && String(i.who || 1) === '1')));
 
 function takeOver(x) {
   const items = DATA[x.section] = DATA[x.section] || [];
-  items.push({where: x.where, name: ''});
+  // With what the frame told about the device: a CEN keypad is no CEN+ one.
+  items.push({where: x.where, name: '', ...x.extra});
+  endSearch();
   touched();
   render();
   showFrames(true);
@@ -878,7 +948,8 @@ function togglePause() {
 }
 
 function clearFrames() {
-  clearedUpTo = FRAMES.reduce((highest, x) => Math.max(highest, x.id || 0), clearedUpTo);
+  const last = FRAMES[FRAMES.length - 1];
+  if (last) cleared = {id: last.id || 0, count: last.count};
   showFrames(true);
 }
 

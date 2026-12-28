@@ -11,9 +11,11 @@ from myhome_scs_mqtt.app.bridge.registry import Registry
 from myhome_scs_mqtt.app.devices.base import Entity
 from myhome_scs_mqtt.app.own import gateway as gateway_module
 from myhome_scs_mqtt.app.own.gateway import BusPacing, Gateway
+from myhome_scs_mqtt.app.own.session import Impulse
 
 from .fake_gateway import FakeGateway
 from .helpers import FakeClock, Recorder, wait_until
+from .helpers import frame as from_bus
 
 
 class StubGateway:
@@ -34,11 +36,14 @@ class StubGateway:
         self.gate = asyncio.Event()
         self.gate.set()
 
-    async def send(self, frame: str, *, quiet: bool = False,
-                   background: bool = False) -> bool | None:
-        await self.gate.wait()
+    async def send(self, frame: str, *, quiet: bool = False, background: bool = False,
+                   impulse: Impulse | None = None, urgent: bool = False) -> bool | None:
+        if not urgent:
+            await self.gate.wait()
         # A real gateway always waits for its answer; let the loop breathe.
         await asyncio.sleep(0)
+        if impulse is not None:
+            impulse.begun()
         self.frames.append((frame, quiet))
         self.lanes.append(background)
         self.sent += 1
@@ -108,6 +113,38 @@ class TestOutbox(unittest.IsolatedAsyncioTestCase):
         first = await outbox.get()
         self.assertEqual((first.frame, first.background), ("*#2*39*10##", False))
         self.assertEqual(outbox.qsize(), 9)
+
+    async def test_a_command_goes_ahead_of_the_questions(self):
+        # A central stop at the wall: forty shutters ask at once where they
+        # stand, and the light somebody switches now came after all of them.
+        outbox = Outbox()
+        for where in range(30, 40):
+            outbox.put(f"*#2*{where}*10##")
+        outbox.put("*1*1*12##")
+        outbox.put("*#2*41*#11#001#1*50##")           # writing is a command as well
+        outbox.put("*#2*41*10##")
+        outbox.put("*1*0*12##")
+        frames = await self.drain(outbox)
+        self.assertEqual(frames[:3], ["*1*1*12##", "*#2*41*#11#001#1*50##", "*1*0*12##"])
+        self.assertEqual(frames[3:], [f"*#2*{where}*10##" for where in range(30, 40)]
+                         + ["*#2*41*10##"])
+
+    async def test_how_many_commands_wait(self):
+        # A shutter that waits for its own command must not wait for the
+        # questions a neighbour asks every second.
+        outbox = Outbox()
+        for frame in ("*#2*22*10##", "*2*1*21##", "*#2*23*10##", "*1*1*12##"):
+            outbox.put(frame)
+        outbox.put("*#1*41##", background=True)
+        self.assertEqual((outbox.commands(), outbox.qsize()), (2, 5))
+
+    async def test_a_stop_has_a_lane_of_its_own(self):
+        outbox = Outbox()
+        outbox.put("*1*1*12##")
+        outbox.put("*2*0*21##", urgent=True)
+        self.assertEqual((outbox.commands(), outbox.qsize()), (1, 2))
+        self.assertEqual((await outbox.get(background_module.URGENT)).frame, "*2*0*21##")
+        self.assertEqual((await outbox.get()).frame, "*1*1*12##")
 
     async def test_the_background_lane_can_be_emptied_commands_stay(self):
         # After a bus scan: the queued requests are minutes old, the scan has
@@ -211,6 +248,50 @@ class TestSender(SenderTestCase):
         self.assertTrue(await wait_until(lambda: len(gateway.frames) == 21))
         self.assertLess([f for f, _q in gateway.frames].index("*2*1*21##"), 2)
 
+    async def test_a_stop_does_not_wait_for_the_frame_on_its_way(self):
+        gateway = StubGateway()
+        gateway.gate.clear()
+        tasks = self.start(gateway)
+        for number in range(3):
+            tasks.queue_frame(f"*1*1*1{number}##")
+        await asyncio.sleep(0.02)               # all the senders wait for something to do
+        tasks.send_now("*2*0*21##", lambda result: None)
+        self.assertTrue(await wait_until(lambda: gateway.frames))
+        self.assertEqual(gateway.frames, [("*2*0*21##", False)])
+
+    async def test_an_impulse_is_told_what_became_of_it(self):
+        # Refused by a busy gateway, the slats have not turned at all.
+        begun, told = [], []
+        for answer in (True, False, None, RuntimeError("bug")):
+            gateway = StubGateway({"*2*1*21##": answer, "*2*0*21##": answer})
+            tasks = self.start(gateway)
+            with self.assertLogs(background_module._LOGGER, "DEBUG"):
+                tasks.queue_impulse("*2*1*21##", Impulse(0.5, lambda: begun.append(True)),
+                                    told.append)
+                tasks.send_now("*2*0*21##", told.append)
+                self.assertTrue(await wait_until(
+                    lambda sent=gateway.frames: len(sent) == 2))
+                await asyncio.sleep(0.01)
+        self.assertEqual((len(begun), told),
+                         (4, [True, True, False, False, None, None, None, None]))
+
+    async def test_the_refusals_of_an_impulse_do_not_silence_the_blind(self):
+        # The shutter repeats its start and its stop by itself.  One angle
+        # ordered from a busy gateway, and Home Assistant called it unavailable.
+        gateway = StubGateway({"*2*1*21##": False, "*2*0*21##": False})
+        context = Recorder().context()
+        context.dead_after = 3
+        registry = Registry(context)
+        registry.build({"covers": [{"where": "21", "tilt_time": 1.0}]}, [])
+        tasks = self.start(gateway, registry)
+        for number in range(1, 6):
+            tasks.queue_impulse("*2*1*21##", Impulse(0.5, lambda: None), lambda result: None)
+            tasks.send_now("*2*0*21##", lambda result: None)
+            self.assertTrue(await wait_until(
+                lambda sent=2 * number: len(gateway.frames) == sent))
+        await asyncio.sleep(0.01)
+        self.assertFalse(registry.entities[0].silenced)
+
     async def test_an_unexpected_error_does_not_stop_the_queue(self):
         gateway = StubGateway({"*1*1*12##": RuntimeError("bug")})
         tasks = self.start(gateway)
@@ -219,6 +300,37 @@ class TestSender(SenderTestCase):
             tasks.queue_frame("*1*1*13##")
             self.assertTrue(await wait_until(lambda: len(gateway.frames) == 2))
 
+    async def test_a_refused_question_goes_back_to_the_round_it_was_taken_from(self):
+        # A shutter that stops asks at once and takes the place of the same
+        # question in the refresh round.  Refused by a busy gateway, both were
+        # gone: it stayed wrong until the next round, five minutes later.
+        ask = "*#2*21*10##"
+        for answers, asked in (([False, True], 2), ([False, False], 2), ([True], 1), ([None], 1)):
+            with self.subTest(answers=answers):
+                gateway = StubGateway({ask: answers[0]})
+                gateway.gate.clear()
+                tasks = self.start(gateway)
+                for where in (31, 21, 32):
+                    tasks.queue_frame(f"*#2*{where}*10##", background=True)
+                tasks.queue_frame(ask, countable=False)
+                gateway.gate.set()
+                self.assertTrue(await wait_until(
+                    lambda sent=gateway.frames: (ask, False) in sent, interval=0.001))
+                gateway.results[ask] = answers[-1]
+                await asyncio.sleep(0.05)
+                lanes = [lane for (sent, _quiet), lane in zip(gateway.frames, gateway.lanes)
+                         if sent == ask]
+                self.assertEqual(lanes, [False, True][:asked])
+                self.assertEqual(gateway.frames[-1][0], ask if asked == 2 else "*#2*32*10##")
+
+    async def test_a_refused_question_of_its_own_is_not_repeated(self):
+        # Whoever asked knows when to ask again.
+        gateway = StubGateway({"*#2*21*10##": False})
+        tasks = self.start(gateway)
+        tasks.queue_frame("*#2*21*10##", countable=False)
+        await asyncio.sleep(0.05)
+        self.assertEqual(len(gateway.frames), 1)
+
     async def test_queue_depth_is_what_entities_see(self):
         gateway = StubGateway()
         gateway.gate.clear()
@@ -226,6 +338,8 @@ class TestSender(SenderTestCase):
         for where in range(10, 16):
             tasks.queue_frame(f"*1*1*{where}##")
         self.assertTrue(await wait_until(lambda: tasks.queue_depth() == 5))
+        tasks.queue_frame("*#2*21*10##", countable=False)
+        self.assertEqual((tasks.queue_depth(), tasks.commands_waiting()), (6, 5))
 
 
 class Counting(Entity):
@@ -349,6 +463,51 @@ class TestSilencingDeadAddresses(SenderTestCase):
         await asyncio.sleep(0.05)                   # let the last frame through
 
 
+class TestAShutterIsNotSilencedByItsOwnQuestions(SenderTestCase):
+    """A busy gateway refuses in rows - also the question after a stop.
+
+    That question, its repetition and one more refusal made three in a row: a
+    shutter that had just reported in was "unavailable" for fifteen minutes.
+    """
+
+    ASK = "*#2*21*10##"
+
+    async def test_only_the_refresh_and_commands_count(self):
+        recorder = Recorder()
+        context = recorder.context()
+        context.dead_after = 3
+        registry = Registry(context)
+        registry.build({"covers": [{"where": "21", "position_feedback": True}]}, [])
+        cover = registry.entities[0]
+        gateway = StubGateway({self.ASK: False, "*2*2*21##": False})
+        tasks = self.start(gateway, registry, refresh_pace=0, auto_discover=lambda: False)
+        # The way the bridge wires it up.
+        context.send = tasks.queue_frame
+        context.ask = lambda asked: tasks.queue_frame(asked, countable=False)
+
+        async def went_out(count: int) -> None:
+            self.assertTrue(await wait_until(lambda: len(gateway.frames) >= count))
+            await asyncio.sleep(0.05)                       # ... and was booked
+
+        for travel in range(2):
+            cover.on_own(from_bus("*2*2*21##"))
+            cover.on_own(from_bus("*2*0*21##"))
+            await went_out(2 * travel + 1)
+            recorder.advance(4.0)
+            cover.tick()                                    # asks once more
+            await went_out(2 * travel + 2)
+        self.assertEqual([sent for sent, _quiet in gateway.frames], [self.ASK] * 4)
+        self.assertFalse(cover.silenced, "its own questions silenced the shutter")
+        with self.assertLogs("myhome_scs_mqtt.app.devices.base", "WARNING"):
+            await tasks.refresh_all()                       # one
+            await went_out(5)
+            for number in (6, 7):                           # two and three
+                self.assertFalse(cover.silenced)
+                cover.on_command(cover.command_topic, "CLOSE")
+                await went_out(number)
+        self.assertTrue(cover.silenced)
+
+
 class TestSharedAddressIsNeverSilencedByItself(SenderTestCase):
     """A presence sensor shares its bus address with a light on purpose.
 
@@ -438,6 +597,62 @@ class TestRefresh(SenderTestCase):
         self.assertIs(tasks._refresh_task, first)
         await tasks.stop_refresh()
         self.assertFalse(tasks.refreshing)
+
+    def recorded_round(self) -> tuple[BackgroundTasks, list[str]]:
+        """A slow round that runs, and the list its questions go to."""
+        tasks = BackgroundTasks(StubGateway(), self.registry(), poll_interval=0, refresh_pace=0.02)
+        asked: list[str] = []
+        tasks.queue_frame = lambda frame, **_: asked.append(frame)
+        tasks.start_refresh()
+        self.addAsyncCleanup(tasks.stop_refresh)
+        return tasks, asked
+
+    async def test_after_a_break_the_round_asks_everybody_again(self):
+        # Nobody heard what was switched while the link was gone - not even at
+        # those the round had already been to.
+        tasks, asked = self.recorded_round()
+        tasks.start_refresh(again=True)         # nobody was asked yet: nothing to repeat
+        self.assertTrue(await wait_until(lambda: len(asked) >= 4))
+        before = len(asked)
+        self.assertEqual(before, len(set(asked)))
+        first = tasks._refresh_task
+        tasks.start_refresh(again=True)
+        tasks.start_refresh(again=True)         # twice, and nobody was asked in between
+        self.assertIs(tasks._refresh_task, first)
+        self.assertTrue(await wait_until(lambda: not tasks.refreshing))
+        after = asked[before:]
+        self.assertEqual(after[0], "*#1*0##", "the lights first, all of them at once")
+        self.assertEqual(sorted(after), sorted(set(asked)), "each exactly once more")
+        self.assertEqual(after[-(before - 1):], asked[1:before])
+
+    async def test_a_break_is_about_the_round_that_runs(self):
+        # What the round before has asked is asked by this one anyway.
+        tasks, asked = self.recorded_round()
+        self.assertTrue(await wait_until(lambda: not tasks.refreshing))
+        first_round = len(asked)
+        tasks.start_refresh()
+        self.assertTrue(await wait_until(lambda: len(asked) >= first_round + 2))
+        before = len(asked) - first_round
+        tasks.start_refresh(again=True)
+        self.assertTrue(await wait_until(lambda: not tasks.refreshing))
+        second = asked[first_round:]
+        self.assertEqual(len(second), len(set(second)) + before)
+
+    async def test_without_a_break_nobody_is_asked_twice(self):
+        tasks, asked = self.recorded_round()
+        self.assertTrue(await wait_until(lambda: len(asked) >= 4))
+        tasks.start_refresh()
+        self.assertTrue(await wait_until(lambda: not tasks.refreshing))
+        self.assertEqual(len(asked), len(set(asked)))
+
+    async def test_a_link_that_keeps_breaking_does_not_starve_the_last_ones(self):
+        tasks, asked = self.recorded_round()
+        for _ in range(12):
+            reached = len(asked) + 3
+            self.assertTrue(await wait_until(lambda n=reached: len(asked) >= n))
+            tasks.start_refresh(again=True)
+        self.assertIn("*#4*2*60##", asked, "the last question of the round")
+        self.assertTrue(tasks.refreshing)
 
     async def test_a_failing_refresh_is_logged(self):
         registry = registry_with()

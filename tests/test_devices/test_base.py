@@ -41,6 +41,13 @@ class TestHelpers(unittest.TestCase):
         with self.assertLogs(base._LOGGER, "WARNING"):
             self.assertEqual(device_class("binary_sensor", "tür", "Haustür"), "")
 
+    def test_a_key_with_nothing_behind_it_is_as_good_as_none(self):
+        for config in ({}, {"who": None}, {"who": ""}, {"who": "  "}):
+            with self.subTest(config=config):
+                self.assertEqual(base.option(config, "who", "1"), "1")
+        self.assertEqual(base.option({"who": 0}, "who", "1"), "0")
+        self.assertEqual(base.option({"who": " 9 "}, "who", "1"), "9")
+
     def test_is_number(self):
         self.assertTrue(base.is_number("0210"))
         self.assertFalse(base.is_number("²"))

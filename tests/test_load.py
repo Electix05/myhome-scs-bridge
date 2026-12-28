@@ -95,6 +95,7 @@ class LoadTestCase(unittest.IsolatedAsyncioTestCase):
                 (topic, str(payload))),
             send=self.queue_command,
             queue_depth=lambda: self.tasks.queue_depth(),
+            commands_waiting=lambda: self.tasks.commands_waiting(),
             call_later=loop.call_later,
             bridge_availability="myhome/bridge/lwt",
             dead_after=3,

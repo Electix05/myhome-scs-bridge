@@ -14,7 +14,7 @@ import asyncio
 import json
 import logging
 from dataclasses import dataclass
-from typing import Callable, Protocol
+from typing import Callable, Iterable, Mapping, Protocol
 
 from ..devices.base import Entity
 from ..mqtt import collect_retained
@@ -42,7 +42,7 @@ PURGE_LIMIT_DEVICES = 5
 ENTITIES_PER_DEVICE = 8
 PURGE_EXAMPLES = 20
 
-Collector = Callable[[MqttConfig, list[str], float], "list[str] | None"]
+Collector = Callable[[MqttConfig, list[str], float], "dict[str, str] | None"]
 
 
 @dataclass(frozen=True)
@@ -159,12 +159,25 @@ class Discovery:
 
     # ---------------------------------------------------------------- purge
 
-    def stale_topics(self, stored: list[str]) -> list[str]:
+    async def take_stock(self) -> dict[str, str] | None:
+        """What the broker holds of this instance (topic -> payload).
+
+        None when it could not be asked.
+        """
+        patterns = [f"{self.base}/#", f"{self.prefix}/+/{self.node}/+/config"]
+        stored = await asyncio.to_thread(self._collect, self.config, patterns,
+                                         INVENTORY_SECONDS)
+        if stored is None:
+            _LOGGER.warning("Leftovers of removed devices stay in the broker for now")
+        return stored
+
+    def stale_topics(self, stored: Iterable[str]) -> list[str]:
         """The retained topics of this add-on that no entity publishes any more."""
         live_configs = {
             self.config_topic(component, object_id)
             for entity in self.registry.entities
-            for component, object_id, _payload in entity.discovery()
+            for component, object_id in (*(found[:2] for found in entity.discovery()),
+                                         *entity.later_ids())
         }
         bridge_prefix = f"{self.base}/bridge/"
         live_prefixes = tuple(entity.topic_root + "/" for entity in self.registry.entities)
@@ -210,19 +223,19 @@ class Discovery:
         names = sorted(devices) or sorted(entities)
         return HeldPurge(tuple(names), len(entities))
 
-    async def purge_stale(self, confirmed: bool = False) -> int | None:
+    async def purge_stale(self, confirmed: bool = False,
+                          stored: Mapping[str, str] | None = None) -> int | None:
         """Remove what the broker still holds for devices that are gone.
 
         Returns the number of removed topics, or None when the broker could not
         be asked - then nothing is removed.  A clean-up that would take many
         devices at once removes nothing either and returns 0; it waits in
         :attr:`held` until it is asked for again with ``confirmed=True``.
+        ``stored`` is the inventory, for a caller that has just taken it.
         """
-        patterns = [f"{self.base}/#", f"{self.prefix}/+/{self.node}/+/config"]
-        stored = await asyncio.to_thread(self._collect, self.config, patterns,
-                                         INVENTORY_SECONDS)
         if stored is None:
-            _LOGGER.warning("Leftovers of removed devices stay in the broker for now")
+            stored = await self.take_stock()
+        if stored is None:
             return None
         stale = self.stale_topics(stored)
         self.held = None if confirmed else self.too_much(stale)

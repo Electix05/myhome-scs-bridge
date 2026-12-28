@@ -234,6 +234,16 @@ class TestAutoDiscovery(unittest.TestCase):
         other = build({"lights": [{"where": "12"}]}).entities[0]
         self.assertFalse(registry.remember(other))
 
+    def test_a_contact_is_not_mistaken_for_an_interface_of_its_number(self):
+        # IR interface 1 (41) is in the device file, contact 1 (31) was found.
+        registry = build({"binary_sensors": [{"where": "1", "bus_prefix": "4"}]})
+        contact = registry.auto_create(Classified("binary_sensors", "1", {}))
+        self.assertTrue(registry.is_remembered(contact))
+        interface = registry.entities[0]
+        self.assertFalse(registry.is_remembered(interface))
+        self.assertFalse(registry.remember(interface))
+        self.assertEqual(registry.discovered, [{"section": "binary_sensors", "where": "1"}])
+
     def test_forget(self):
         registry = build({}, [{"section": "covers", "where": "33"}])
         registry.forget_discovered()
@@ -266,6 +276,13 @@ class TestDiscoveredFile(unittest.TestCase):
                                                          "dimmer": True}]
         self.assertTrue(save_discovered(self.path, items))
         self.assertEqual(load_discovered(self.path), (items, True))
+
+    def test_a_name_from_an_earlier_version_is_not_kept(self):
+        # Nobody has given it: "Light 44" next to "Licht 41" in the same house.
+        self.write(json.dumps([{"section": "lights", "where": "44", "name": "Light 44",
+                                "dimmer": True}]))
+        self.assertEqual(load_discovered(self.path),
+                         ([{"section": "lights", "where": "44", "dimmer": True}], True))
 
     def test_a_missing_file_is_a_fresh_start(self):
         self.assertEqual(load_discovered(self.path), ([], True))

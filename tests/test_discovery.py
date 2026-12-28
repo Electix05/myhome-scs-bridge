@@ -37,14 +37,18 @@ class FakePublisher:
         return None
 
 
-def make(collect=None, config: MqttConfig | None = None):
+def make(collect=lambda *_args: [], config: MqttConfig | None = None):
+    """``collect`` only names the topics here; what stands in them does not matter."""
+    def inventory(*args) -> dict[str, str] | None:
+        found = collect(*args)
+        return None if found is None else dict.fromkeys(found, "x")
+
     registry = Registry(Recorder().context())
     registry.build(DEVICES, [])
     registry.register(BridgeStatus(registry.context, {"where": "192.0.2.10"}))
     publisher = FakePublisher()
     config = config or MqttConfig(host="127.0.0.1", base_topic="myhome")
-    discovery = Discovery(publisher, registry, config,
-                          collect=collect or (lambda *_args: []))
+    discovery = Discovery(publisher, registry, config, collect=inventory)
     return discovery, publisher, registry
 
 
@@ -142,6 +146,24 @@ class TestStaleTopics(unittest.TestCase):
              "myhome/contact/7/name"])
         self.assertEqual(stale, ["homeassistant/binary_sensor/scs_bridge/scs_bridge_25_7/config"])
 
+    def test_what_a_zone_has_yet_to_report_is_no_leftover(self):
+        # Right after a start no zone has answered yet.  The clean-up took the
+        # humidity sensor for a leftover: with every restart it vanished from
+        # Home Assistant until the zone answered.
+        registry = Registry(Recorder().context())
+        registry.build({"climate": [{"where": "2"}, {"where": "3", "luefter": False}]}, [])
+        discovery = Discovery(FakePublisher(), registry,
+                              MqttConfig(host="127.0.0.1", base_topic="myhome"))
+
+        def config(name: str) -> str:
+            return f"homeassistant/sensor/scs_bridge/scs_bridge_4_{name}/config"
+
+        self.assertEqual(discovery.stale_topics(
+            [config("2_humidity"), config("2_fan"), config("3_humidity")]), [])
+        # "No fan" by hand, a zone that is gone, a sensor nobody ever had.
+        leftovers = [config("3_fan"), config("8_humidity"), config("2_dewpoint")]
+        self.assertEqual(discovery.stale_topics(leftovers), leftovers)
+
 
 def gone(count: int) -> list[str]:
     """What the broker still holds of ``count`` lamps the bridge no longer knows."""
@@ -228,6 +250,18 @@ class TestPurge(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs(discovery_module._LOGGER, "INFO"):
             self.assertEqual(await discovery.purge_stale(), 6)
         self.assertIsNone(discovery.held)
+
+    async def test_the_broker_is_not_asked_twice_in_a_row(self):
+        # The start needs the inventory for more than the clean-up.
+        asked = []
+        discovery, publisher, _registry = make(
+            collect=lambda _config, patterns, _seconds: asked.append(patterns) or LEFTOVERS)
+        stored = await discovery.take_stock()
+        self.assertEqual(list(stored), LEFTOVERS)
+        with self.assertLogs(discovery_module._LOGGER, "INFO"):
+            self.assertEqual(await discovery.purge_stale(stored=stored), 5)
+        self.assertEqual(asked, [["myhome/#", "homeassistant/+/scs_bridge/+/config"]])
+        self.assertEqual(len(publisher.published), 5)
 
     async def test_nothing_is_removed_when_the_broker_cannot_be_asked(self):
         discovery, publisher, _registry = make(collect=lambda *_args: None)

@@ -230,23 +230,23 @@ class TestInventory(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self) -> None:
         await self.broker.stop()
 
-    async def test_finds_retained_topics_under_the_patterns_only(self):
+    async def test_finds_what_is_retained_under_the_patterns_only(self):
         found = await asyncio.to_thread(
             collect_retained, MqttConfig(host="127.0.0.1", port=self.port),
             ["myhome/#", "homeassistant/+/+/config"], 3.0)
-        self.assertEqual(found, [
-            "homeassistant/binary_sensor/myhome_scs_bridge_25_399/config",
-            "myhome/contact/399/state",
-            "myhome/light/12/state",
-        ])
+        self.assertEqual(found, {
+            "homeassistant/binary_sensor/myhome_scs_bridge_25_399/config": "{}",
+            "myhome/contact/399/state": "ON",
+            "myhome/light/12/state": '{"state": "ON"}',
+        })
 
-    async def test_an_empty_broker_is_an_empty_list(self):
+    async def test_an_empty_broker_is_an_empty_inventory(self):
         self.broker.retained.clear()
         found = await asyncio.to_thread(
             collect_retained, MqttConfig(host="127.0.0.1", port=self.port), ["myhome/#"], 3.0)
-        self.assertEqual(found, [])
+        self.assertEqual(found, {})
 
-    async def test_no_broker_is_not_an_empty_list(self):
+    async def test_no_broker_is_not_an_empty_inventory(self):
         await self.broker.stop()
         with self.assertLogs(mqtt_module._LOGGER, "WARNING"):
             found = await asyncio.to_thread(
