@@ -1,15 +1,15 @@
-"""End-to-end: the real add-on image against a real Home Assistant and a real broker.
+"""End-to-end: the real images of both apps against a real Home Assistant and a real broker.
 
 Started by .github/workflows/ha-compat.yaml for Home Assistant stable, beta and dev:
 
-    HA_TAG=beta BRIDGE_IMAGE=<image> python tests/e2e/run_e2e.py
+    HA_TAG=beta BRIDGE_IMAGE=<image> SECOND_IMAGE=<image> python tests/e2e/run_e2e.py
 
-Only the gateway is simulated (tests/fake_gateway.py), and the Supervisor is left
-out: the add-on gets the broker from its options.  Home Assistant is set up through
+Only the gateways are simulated (tests/fake_gateway.py), and the Supervisor is left
+out: the apps get the broker from their options.  Home Assistant is set up through
 its public API, the way a person does it in the browser - onboarding, then the MQTT
 integration.  The checks then go through the whole chain in both directions, restart
-every part once, and finally read Home Assistant's log and repairs for anything that
-concerns MQTT or this add-on.
+every part once, start the second app next to the first one, and finally read Home
+Assistant's log and repairs for anything that concerns MQTT or this add-on.
 """
 
 from __future__ import annotations
@@ -53,6 +53,11 @@ CLIENT_ID = HA_URL + "/"
 CONTROL = ("127.0.0.1", 20001)
 COMPOSE_FILE = HERE / "compose.yaml"
 GATEWAY_HOST = "fake-gateway"
+
+# The app for a second MyHome installation, with a simulated gateway of its own.
+SECOND_MANIFEST = HERE.parents[1] / "myhome_scs_second_instance" / "config.yaml"
+SECOND_CONTROL = ("127.0.0.1", 20002)
+SECOND_GATEWAY_HOST = "fake-gateway-2"
 
 OPTIONS = {
     "gateway_host": GATEWAY_HOST,
@@ -141,9 +146,16 @@ def wait_for(probe: Callable[[], Any], timeout: float, interval: float = 1.0) ->
         time.sleep(interval)
 
 
-def gateway(request: dict[str, Any]) -> dict[str, Any]:
+def second_options() -> dict[str, Any]:
+    """OPTIONS for the second app - but what tells the two apart exactly as it ships."""
+    shipped = yaml.safe_load(SECOND_MANIFEST.read_text(encoding="utf-8"))["options"]
+    identity = {key: shipped[key] for key in ("instance_id", "mqtt_base_topic", "devices_file")}
+    return {**OPTIONS, **identity, "gateway_host": SECOND_GATEWAY_HOST}
+
+
+def gateway(request: dict[str, Any], second: bool = False) -> dict[str, Any]:
     """One request to the control port of tests/e2e/gateway.py."""
-    with socket.create_connection(CONTROL, timeout=10) as connection:
+    with socket.create_connection(SECOND_CONTROL if second else CONTROL, timeout=10) as connection:
         connection.sendall((json.dumps(request) + "\n").encode())
         return json.loads(connection.makefile(encoding="utf-8").readline())
 
@@ -380,6 +392,7 @@ RELAY = "scs_bridge_1_11"
 LINK = "scs_bridge_link"
 SCAN_STATE = "scs_bridge_scan"
 SCAN_BUTTON = "scs_bridge_scan_button"
+RELAY_ON, RELAY_OFF = "*1*1*11##", "*1*0*11##"
 
 
 class EndToEnd:
@@ -406,11 +419,22 @@ class EndToEnd:
         # The containers run as root, the runner does not; nothing in here is secret.
         for path in (self.workdir, self.workdir / "ha", self.workdir / "data"):
             path.chmod(0o777)
+        self.prepare_second()
+
+    def prepare_second(self) -> None:
+        """The same devices once more: two houses, and every address exists in both."""
+        folder, options = self.workdir / "second", second_options()
+        for path in (folder, folder / "data", folder / "config"):
+            path.mkdir()
+            path.chmod(0o777)
+        (folder / "options.json").write_text(json.dumps(options), encoding="utf-8")
+        (folder / "config" / Path(options["devices_file"]).name).write_text(
+            (self.workdir / "devices.yaml").read_text(encoding="utf-8"), encoding="utf-8")
 
     def start(self) -> None:
         log("== Start: broker, simulated gateway, add-on, Home Assistant")
         pull("mosquitto")       # the only image that comes from a registry at this point
-        compose("up", "-d")
+        compose("up", "-d", "mosquitto", "fake-gateway", "bridge", "homeassistant")
         up = wait_for(lambda: self.ha.request("GET", "/api/onboarding", auth=False) is not None, 600, 3)
         if not up:
             raise RuntimeError("Home Assistant did not come up within 10 minutes")
@@ -458,10 +482,10 @@ class EndToEnd:
     def entity(self, uid: str) -> dict[str, Any] | None:
         return self.ha.states().get(self.ids.get(uid, ""))
 
-    def not_available(self) -> list[str]:
+    def not_available(self, expected: list[str] | None = None) -> list[str]:
         """The expected entities without a state or with "unavailable" - one request for all."""
         states = self.ha.states()
-        return [uid for uid in self.expected
+        return [uid for uid in (self.expected if expected is None else expected)
                 if states.get(self.ids.get(uid, ""), {}).get("state") in (None, "unavailable")]
 
     def check_available(self) -> None:
@@ -489,8 +513,8 @@ class EndToEnd:
             self.report.check(what, arrived,
                               lambda frame=frame: f"expected {frame}, got {gateway({'frames': True})['frames']}")
 
-    def published_discoveries(self) -> int:
-        return compose("logs", "--no-color", "bridge").count("Published MQTT discovery")
+    def published_discoveries(self, service: str = "bridge") -> int:
+        return compose("logs", "--no-color", service).count("Published MQTT discovery")
 
     def check_restarts(self) -> None:
         log("== Restarts")
@@ -539,6 +563,102 @@ class EndToEnd:
         self.report.check("the scan finishes and says so in Home Assistant", finished,
                           lambda: f"{self.entity(SCAN_STATE)}")
 
+    def check_second_app(self) -> None:
+        """A second MyHome installation: its app joins while the first one is running."""
+        log("== The second app next to the first")
+        options = second_options()
+        node, base = options["instance_id"], options["mqtt_base_topic"]
+
+        def ids_of(teach_frames: tuple[str, ...]) -> list[str]:
+            return [payload["unique_id"] for _c, _o, payload in variants.announced(
+                SECOND_GATEWAY_HOST, teach_frames, instance_id=node, base_topic=base)]
+
+        before = self.ha.entities()
+        compose("up", "-d", "fake-gateway-2", "bridge-2")
+        first_wave, expected = ids_of(()), ids_of(variants.TEACH_FRAMES)
+        found = wait_for(lambda: set(first_wave) <= set(self.ha.entities()), 180, 3)
+        self.report.check(f"Home Assistant created all {len(first_wave)} entities of the second app",
+                          found, lambda: f"missing: {sorted(set(first_wave) - set(self.ha.entities()))}")
+        wait_for(lambda: gateway({"emit": "*#4*0##"}, second=True).get("event_sessions"), 60)
+        for frame in variants.TEACH_FRAMES:
+            gateway({"emit": frame}, second=True)
+        wait_for(lambda: set(expected) <= set(self.ha.entities()), 60, 2)
+        self.ids = self.ha.entities()
+        self.report.check("nothing else appeared", set(self.ids) - set(before) == set(expected),
+                          lambda: f"{sorted((set(self.ids) - set(before)) ^ set(expected))}")
+        kept = {uid: self.ids.get(uid) for uid in before}
+        self.report.check("the first app keeps every entity under its name", kept == before,
+                          lambda: f"{[uid for uid in before if kept[uid] != before[uid]]}")
+        self.check_two_hubs(node)
+        wait_for(lambda: not self.not_available(expected), 90, 2)
+        self.report.check("every entity of both apps is available",
+                          not self.not_available(self.expected + expected),
+                          lambda: f"{self.not_available(self.expected + expected)}")
+
+        relays = {False: RELAY, True: f"{node}_1_11"}
+        for second in (False, True):
+            self.check_separate(relays[second], relays[not second], second)
+
+        # Every start clears what the app no longer knows out of the broker - only its own.
+        for service, other in (("bridge", expected), ("bridge-2", self.expected)):
+            published = self.published_discoveries(service)
+            compose("restart", service)
+            wait_for(lambda service=service, published=published:
+                     self.published_discoveries(service) > published, 120, 2)
+            time.sleep(8)               # the clean-up listens to the broker for a few seconds
+            missing = sorted(set(self.ids) - set(self.ha.entities()))
+            self.report.check(f"a restart of {service} removes nothing", not missing, f"{missing}")
+            self.report.check("and leaves the entities of the other app available",
+                              not self.not_available(other), lambda other=other: f"{self.not_available(other)}")
+
+        compose("stop", "bridge-2")
+        self.report.check("stopping the second app makes its entities unavailable",
+                          wait_for(lambda: len(self.not_available(expected)) == len(expected), 60, 1),
+                          lambda: f"still there: {sorted(set(expected) - set(self.not_available(expected)))}")
+        self.report.check("but none of the first", not self.not_available(),
+                          lambda: f"{self.not_available()}")
+        compose("start", "bridge-2")
+        self.report.check("and they come back when it starts again",
+                          wait_for(lambda: not self.not_available(expected), 120, 2),
+                          lambda: f"{self.not_available(expected)}")
+        warned = [line for line in compose("logs", "--no-color", "bridge-2").splitlines()
+                  if "half-converted" in line]
+        self.report.check("the second app is content with the identity it ships with", not warned, f"{warned}")
+
+    def check_two_hubs(self, node: str) -> None:
+        """Each app is a device of its own, and no device hangs below the wrong one."""
+        devices = self.ha.ws("config/device_registry/list")
+        names = {device["id"]: str(identifier[1]) for device in devices
+                 for identifier in device.get("identifiers", []) if identifier[0] == "mqtt"}
+        self.report.check("each app is a device of its own", {"scs_bridge", node} <= set(names.values()))
+        wrong = [f"{names[device['id']]} below {names[device['via_device_id']]}" for device in devices
+                 if device["id"] in names and device.get("via_device_id") in names
+                 and names[device["id"]].startswith(node) != (names[device["via_device_id"]] == node)]
+        self.report.check("no device hangs below the other app", not wrong, f"{wrong}")
+
+    def check_separate(self, mine: str, other: str, second: bool) -> None:
+        """The same address in both houses: what happens to one lamp leaves the other alone."""
+        here = "second" if second else "first"
+        for house in (False, True):
+            gateway({"emit": RELAY_OFF}, second=house)
+        wait_for(lambda: all((s := self.entity(uid)) and s["state"] == "off" for uid in (mine, other)), 20, 0.5)
+        gateway({"emit": RELAY_ON}, second=second)
+        self.report.check(f"a lamp of the {here} house reports on",
+                          wait_for(lambda: (s := self.entity(mine)) and is_on(s), 20, 0.5),
+                          lambda: f"{self.entity(mine)}")
+        time.sleep(1.5)
+        state = self.entity(other)
+        self.report.check("and the same address in the other house stays off",
+                          state and state["state"] == "off", f"{state}")
+        for house in (False, True):
+            gateway({"clear": True}, second=house)
+        self.ha.call("light", "turn_off", {"entity_id": self.ids.get(mine)})
+        self.report.check(f"switching it reaches the gateway of the {here} house",
+                          wait_for(lambda: RELAY_OFF in gateway({"frames": True}, second=second)["frames"], 20, 0.5))
+        time.sleep(1.5)
+        stray = gateway({"frames": True}, second=not second)["frames"]
+        self.report.check("and not the other one", RELAY_OFF not in stray, f"{stray}")
+
     def check_logs(self) -> None:
         log("== Logs and repairs")
         self.ha.call("system_log", "write", {"message": CONTROL_MESSAGE, "level": "warning",
@@ -558,9 +678,10 @@ class EndToEnd:
         issues = [issue for issue in self.ha.ws("repairs/list_issues").get("issues", [])
                   if issue.get("domain") == "mqtt" or "scs_bridge" in json.dumps(issue)]
         self.report.check("no repair issue about MQTT or the add-on", not issues, f"{issues}")
-        problems = [line for line in compose("logs", "--no-color", "bridge").splitlines()
-                    if BRIDGE_PROBLEM.search(line)]
-        self.report.check("the add-on logs no error", not problems, "\n    ".join([""] + problems[:20]))
+        for service in ("bridge", "bridge-2"):
+            problems = [line for line in compose("logs", "--no-color", service).splitlines()
+                        if BRIDGE_PROBLEM.search(line)]
+            self.report.check(f"{service} logs no error", not problems, "\n    ".join([""] + problems[:20]))
 
     # ----------------------------------------------------------------- run
 
@@ -575,12 +696,14 @@ class EndToEnd:
                 self.check_ha_to_bus()
                 self.check_restarts()
                 self.check_scan_button()
+                self.check_second_app()
             self.check_logs()
         except Exception as err:  # noqa: BLE001 - whatever happened, the logs below must be printed
             self.report.check("the end-to-end run itself", False, f"{type(err).__name__}: {err}")
         if self.report.failures:
             log("\n== The end of the logs")
-            for service in ("homeassistant", "bridge", "fake-gateway", "mosquitto"):
+            for service in ("homeassistant", "bridge", "fake-gateway", "bridge-2", "fake-gateway-2",
+                            "mosquitto"):
                 log(f"--- {service}")
                 log(compose("logs", "--no-color", "--tail", "200", service, check=False))
             log(f"\n{len(self.report.failures)} check(s) failed:")

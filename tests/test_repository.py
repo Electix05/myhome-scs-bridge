@@ -25,6 +25,8 @@ import yaml
 
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKFLOW_DIR = os.path.join(PROJECT_DIR, ".github", "workflows")
+# The folders Home Assistant offers as apps.
+APPS = ("myhome_scs_mqtt", "myhome_scs_second_instance")
 
 ALLOWED_ENTRIES = {
     ".github/",
@@ -32,6 +34,7 @@ ALLOWED_ENTRIES = {
     "KOMPATIBILITAET.md",
     "README.md",
     "myhome_scs_mqtt/",
+    "myhome_scs_second_instance/",
     "repository.yaml",
     "testgeraet/",
     "tests/",
@@ -197,15 +200,16 @@ class TestStore(unittest.TestCase):
         self.assertEqual(set(config) - {"name", "url"}, set())
         self.assertRegex(config.get("url", ""), r"^https://github\.com/[\w.-]+/[\w.-]+$")
 
-    def test_the_store_offers_exactly_one_app(self):
+    def test_the_store_offers_exactly_these_two_apps(self):
         """The Supervisor takes every config.yaml, .yml or .json at any depth for an app.
 
-        A second one - a simulated gateway for the test device, say - would show up
-        in every installation's store.
+        The bridge and the same bridge for a second MyHome installation.  Any other one
+        - a simulated gateway for the test device, say - would show up in every
+        installation's store.
         """
         apps = [path for path in published_files()
                 if re.search(r"(?:^|/)config\.(?:ya?ml|json)$", path.replace(os.sep, "/"))]
-        self.assertEqual(apps, ["myhome_scs_mqtt/config.yaml"])
+        self.assertEqual(apps, [f"{folder}/config.yaml" for folder in APPS])
 
 
 class TestAllowlist(unittest.TestCase):
@@ -226,13 +230,14 @@ class TestAllowlist(unittest.TestCase):
 
     def test_nothing_the_add_on_needs_is_hidden_by_a_pattern(self):
         published = published_files()
-        for name in ("CHANGELOG.md", "DOCS.md", "Dockerfile", "README.md", "config.yaml",
-                     "requirements.txt", "run.sh", os.path.join("translations", "de.yaml"),
-                     os.path.join("translations", "en.yaml"),
-                     os.path.join("app", "__main__.py"),
-                     os.path.join("app", "devices", "light.py")):
-            with self.subTest(name=name):
-                self.assertIn(os.path.join("myhome_scs_mqtt", name), published)
+        for folder in APPS:
+            for name in ("CHANGELOG.md", "DOCS.md", "Dockerfile", "README.md", "config.yaml",
+                         "requirements.txt", "run.sh", os.path.join("translations", "de.yaml"),
+                         os.path.join("translations", "en.yaml"),
+                         os.path.join("app", "__main__.py"),
+                         os.path.join("app", "devices", "light.py")):
+                with self.subTest(folder=folder, name=name):
+                    self.assertIn(os.path.join(folder, name), published)
 
     def test_no_second_gitignore_can_reopen_the_list(self):
         self.assertEqual([path for path in published_files()
@@ -255,7 +260,8 @@ class TestAgainstGit(unittest.TestCase):
 
     def test_git_really_hides_what_stays_local(self):
         hidden = list(LOCAL_ONLY)
-        for folder in ("tests", "myhome_scs_mqtt", "myhome_scs_mqtt/app"):
+        for folder in ("tests", "myhome_scs_mqtt", "myhome_scs_mqtt/app",
+                       "myhome_scs_second_instance", "myhome_scs_second_instance/app"):
             hidden.extend(f"{folder}/{name}" for name in INSTALLATION_FILES)
         for path in hidden:
             with self.subTest(path=path):
@@ -356,6 +362,18 @@ class TestWorkflows(unittest.TestCase):
                 with self.subTest(path=path, action=action):
                     self.assertIn("@", action)
                     self.assertRegex(action.rsplit("@", 1)[1], PINNED_REF)
+
+    def test_every_app_is_checked_and_built(self):
+        """An app that only stands in the store would first be built on somebody's device."""
+        def inputs(workflow: str, action: str, key: str) -> set[str]:
+            jobs = yaml.safe_load(read_text(os.path.join(WORKFLOW_DIR, workflow)))["jobs"]
+            return {step["with"][key] for job in jobs.values() for step in job["steps"]
+                    if action in step.get("uses", "")}
+        folders = {f"./{folder}" for folder in APPS}
+        self.assertEqual(inputs("ci.yaml", "action-app-linter", "path"), folders)
+        for workflow in ("ci.yaml", "ha-compat.yaml"):
+            with self.subTest(workflow=workflow):
+                self.assertEqual(inputs(workflow, "build-image", "context"), folders)
 
     def test_the_pin_check_tells_a_release_from_a_branch(self):
         for ref in ("v7.0.1", "2026.09.0", "0123456789abcdef0123456789abcdef01234567"):

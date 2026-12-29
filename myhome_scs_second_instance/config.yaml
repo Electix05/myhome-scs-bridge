@@ -1,0 +1,67 @@
+# Written by tests/second_instance.py from myhome_scs_mqtt/config.yaml - edit it there.
+name: MyHome SCS Bridge Second Instance
+version: "1.28.1"
+slug: myhome_scs_bridge_second_instance
+description: >-
+  Für eine zweite BTicino/Legrand-MyHome-Anlage am selben Home Assistant -
+  dieselbe App noch einmal, mit eigener Kennung
+url: https://github.com/Electix05/myhome-scs-bridge
+arch:
+  - aarch64
+  - amd64
+init: false
+# Supervisor API: MQTT credentials (services/mqtt) and "save & restart".
+hassio_api: true
+ingress: true
+panel_icon: mdi:home-floor-2
+panel_title: MyHome Second Instance
+services:
+  - mqtt:need
+# /config inside the add-on = /addon_configs/<prefix>_myhome_scs_bridge_second_instance on the host:
+# local_ when installed locally, 474ea02f_ from the GitHub repository.
+map:
+  - addon_config:rw
+# Only what nearly every installation sets is listed here.  Everything else is
+# optional ("?" in the schema) and has its default in app/settings.py: Home
+# Assistant then shows it under "Show unused optional configuration options"
+# instead of in the main list.  An option that was saved before stays as it is.
+options:
+  gateway_host: ""
+  gateway_port: 20000
+  gateway_password: "12345"
+  auto_discover: true
+  scan_on_start: true
+  poll_interval: 300
+  log_level: info
+  # What keeps the two apps apart: never the values of the first one.
+  instance_id: scs_second_instance
+  mqtt_base_topic: scs_second_instance
+  devices_file: /config/devices_second_instance.yaml
+  # Empty, but in the main list: with two installations it is worth a thought.
+  name_prefix: ""
+schema:
+  gateway_host: str
+  gateway_port: port
+  gateway_password: password?
+  auto_discover: bool
+  scan_on_start: bool
+  poll_interval: int(0,86400)
+  log_level: list(trace|debug|info|warning|error)
+  # For experts - defaults in app/settings.py.
+  gateway_auth: list(auto|none|open|hmac)?
+  mqtt_host: str?
+  mqtt_port: port?
+  mqtt_username: str?
+  mqtt_password: password?
+  mqtt_discovery_prefix: str?
+  mqtt_base_topic: str?
+  devices_file: str?
+  instance_id: "match(^[a-z0-9_]{1,32}$)?"
+  name_prefix: str?
+  scan_zones: int(0,99)?
+  scan_meters: int(0,99)?
+  scan_contacts: int(0,99)?
+  bus_brake_threshold: int(1,50)?
+  bus_brake_window: float(0.5,60)?
+  command_reserve: float(0,4)?
+  dead_after: int(0,20)?

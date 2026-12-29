@@ -1,6 +1,6 @@
-# The set-up of run_e2e.py: the add-on image, a real broker, a real Home Assistant.
-# Only the gateway is simulated, and the Supervisor is left out - the add-on gets the
-# broker from its options instead of asking the Supervisor.
+# The set-up of run_e2e.py: both apps of the repository, a real broker, a real Home
+# Assistant.  Only the gateways are simulated, and the Supervisor is left out - the apps
+# get the broker from their options instead of asking the Supervisor.
 name: scs-bridge-e2e
 
 services:
@@ -10,7 +10,7 @@ services:
     image: eclipse-mosquitto:2.1.2-alpine
     command: ["mosquitto", "-c", "/mosquitto-no-auth.conf"]
 
-  fake-gateway:
+  fake-gateway: &gateway
     image: ${BRIDGE_IMAGE:?}
     entrypoint: ["python3", "/src/tests/e2e/gateway.py"]
     init: true
@@ -29,6 +29,23 @@ services:
     volumes:
       - ${E2E_DIR:?}:/e2e
     depends_on: [mosquitto, fake-gateway]
+
+  # The second MyHome installation: a gateway and an app of its own, the same broker.
+  # run_e2e.py starts these two later, next to the first app that is already running.
+  fake-gateway-2:
+    <<: *gateway
+    ports:
+      - 127.0.0.1:20002:20001
+
+  bridge-2:
+    image: ${SECOND_IMAGE:?}
+    environment:
+      OPTIONS_FILE: /e2e/options.json
+      DATA_DIR: /e2e/data
+    volumes:
+      - ${E2E_DIR:?}/second:/e2e
+      - ${E2E_DIR:?}/second/config:/config
+    depends_on: [mosquitto, fake-gateway-2]
 
   homeassistant:
     image: ghcr.io/home-assistant/home-assistant:${HA_TAG:?}

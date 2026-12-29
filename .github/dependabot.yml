@@ -1,7 +1,9 @@
 # Monthly proposals for everything the add-on depends on.  They go to the
 # development branch and pass the same checks as any other change.  A new base
 # image also fails tests/test_packaging.py on purpose: Python may change with it,
-# and that deserves a decision instead of a click.
+# and that deserves a decision instead of a click.  The second app is a copy of the first:
+# a proposal for myhome_scs_mqtt stays red until python3 -m tests.second_instance has
+# written myhome_scs_second_instance anew.
 version: 2
 updates:
   - package-ecosystem: pip

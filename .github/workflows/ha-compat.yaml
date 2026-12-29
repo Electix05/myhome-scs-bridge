@@ -2,8 +2,8 @@
 # dev.  Two checks per image:
 #   - contract: every discovery message through Home Assistant's own code - nothing
 #     refused, no key silently dropped (tests/contract/check_discovery.py)
-#   - end-to-end: the add-on image against a real Home Assistant and a real broker,
-#     with a simulated gateway (tests/e2e/run_e2e.py)
+#   - end-to-end: the images of both apps against a real Home Assistant and a real
+#     broker, with simulated gateways (tests/e2e/run_e2e.py)
 # Red on stable: do not update the installations.  Red on beta: about a week left.
 # Red on dev: an early hint, possibly Home Assistant's own bug.
 # Started by hand with "probealarm", the run fails on purpose: a fire drill for the
@@ -84,10 +84,12 @@ jobs:
       HA_TAG: ${{ matrix.tag }}
       HA_IMAGE: ghcr.io/home-assistant/home-assistant:${{ matrix.tag }}
     steps:
-      - name: Set the image name
+      - name: Set the image names
         env:
           OWNER: ${{ github.repository_owner }}
-        run: echo "IMAGE=ghcr.io/${OWNER,,}/amd64-myhome-scs-bridge" >> "$GITHUB_ENV"
+        run: |
+          echo "IMAGE=ghcr.io/${OWNER,,}/amd64-myhome-scs-bridge" >> "$GITHUB_ENV"
+          echo "SECOND_IMAGE=ghcr.io/${OWNER,,}/amd64-myhome-scs-second-instance" >> "$GITHUB_ENV"
 
       - name: Check out the repository
         uses: actions/checkout@v7.0.1
@@ -102,6 +104,19 @@ jobs:
           context: ./myhome_scs_mqtt
           cosign: "false"
           image: ${{ env.IMAGE }}
+          image-tags: ci
+          load: "true"
+          push: "false"
+          version: ci
+
+      - name: Build the image of the second app, without publishing it
+        uses: home-assistant/builder/actions/build-image@2026.09.0
+        with:
+          arch: amd64
+          container-registry-password: ${{ secrets.GITHUB_TOKEN }}
+          context: ./myhome_scs_second_instance
+          cosign: "false"
+          image: ${{ env.SECOND_IMAGE }}
           image-tags: ci
           load: "true"
           push: "false"
@@ -130,9 +145,10 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet -r myhome_scs_mqtt/requirements.txt -r tests/e2e/requirements.txt
 
-      - name: End-to-end - add-on, broker and Home Assistant together
+      - name: End-to-end - both apps, broker and Home Assistant together
         env:
           BRIDGE_IMAGE: ${{ env.IMAGE }}:ci
+          SECOND_IMAGE: ${{ env.SECOND_IMAGE }}:ci
         run: '"$RUNNER_TEMP/venv/bin/python" tests/e2e/run_e2e.py'
 
   # A scheduled workflow of a public repository stops after 60 days without

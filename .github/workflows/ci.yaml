@@ -1,5 +1,7 @@
 # Runs on every change.  The tests run inside the image the add-on is built from,
 # on both architectures: same Python, same packages, same C library as on a device.
+# The repository holds two apps, the second for a second MyHome installation: its image
+# has to hold exactly the same program.
 name: CI
 
 on:
@@ -30,6 +32,11 @@ jobs:
         with:
           path: ./myhome_scs_mqtt
 
+      - name: Check config.yaml of the second app
+        uses: frenck/action-app-linter@v2.21.1
+        with:
+          path: ./myhome_scs_second_instance
+
       - name: Static checks with ruff
         run: >-
           pipx run --spec ruff==0.16.8 ruff check --isolated --target-version py312
@@ -56,11 +63,13 @@ jobs:
             os: ubuntu-24.04-arm
     steps:
       # Docker only takes lower case, GitHub keeps the owner's name as it is written.
-      - name: Set the image name
+      - name: Set the image names
         env:
           OWNER: ${{ github.repository_owner }}
           ARCH: ${{ matrix.arch }}
-        run: echo "IMAGE=ghcr.io/${OWNER,,}/${ARCH}-myhome-scs-bridge" >> "$GITHUB_ENV"
+        run: |
+          echo "IMAGE=ghcr.io/${OWNER,,}/${ARCH}-myhome-scs-bridge" >> "$GITHUB_ENV"
+          echo "SECOND_IMAGE=ghcr.io/${OWNER,,}/${ARCH}-myhome-scs-second-instance" >> "$GITHUB_ENV"
 
       - name: Check out the repository
         uses: actions/checkout@v7.0.1
@@ -85,3 +94,29 @@ jobs:
         run: >-
           docker run --rm --entrypoint python3 -v "$PWD:/src:ro" -w /src
           "$IMAGE:ci" -m unittest
+
+      - name: Build the image of the second app, without publishing it
+        uses: home-assistant/builder/actions/build-image@2026.09.0
+        with:
+          arch: ${{ matrix.arch }}
+          container-registry-password: ${{ secrets.GITHUB_TOKEN }}
+          context: ./myhome_scs_second_instance
+          cosign: "false"
+          image: ${{ env.SECOND_IMAGE }}
+          image-tags: ci
+          load: "true"
+          push: "false"
+          version: ci
+
+      # What differs between the two apps stands in config.yaml, and that is not in the image.
+      - name: Compare the program in both images
+        run: |
+          contents() {
+            docker run --rm --entrypoint sh "$1:ci" -c \
+              'find /opt/bridge /run.sh -type f -exec sha256sum {} + | sort -k 2; python3 --version; pip3 freeze'
+          }
+          contents "$IMAGE" > "$RUNNER_TEMP/first.txt"
+          contents "$SECOND_IMAGE" > "$RUNNER_TEMP/second.txt"
+          cat "$RUNNER_TEMP/first.txt"
+          test "$(grep -c '/opt/bridge/app/' "$RUNNER_TEMP/first.txt")" -gt 25
+          diff "$RUNNER_TEMP/first.txt" "$RUNNER_TEMP/second.txt"

@@ -36,7 +36,14 @@ In Home Assistant unter *Einstellungen → Apps → App-Store* → Menü ⋮ →
 https://github.com/Electix05/myhome-scs-bridge
 ```
 
-Danach erscheint die App im Store. Home Assistant baut sie beim Installieren auf dem Gerät und zeigt neue Versionen als Update an. Alle Optionen, die Weboberfläche, die Fehlersuche und der lokale Weg für Entwickler stehen in [`DOCS.md`](myhome_scs_mqtt/DOCS.md).
+Danach erscheinen im Store zwei Apps. Für die erste Anlage ist es **MyHome SCS Bridge**:
+
+| App | wofür |
+|---|---|
+| **MyHome SCS Bridge** | die MyHome-Anlage |
+| **MyHome SCS Bridge Second Instance** | nur für eine zweite MyHome-Anlage am selben Home Assistant: dasselbe Programm mit eigenem Namen und eigener Kennung ([Anleitung](myhome_scs_second_instance/DOCS.md)) |
+
+Home Assistant baut eine App beim Installieren auf dem Gerät und zeigt neue Versionen als Update an. Alle Optionen, die Weboberfläche, die Fehlersuche und der lokale Weg für Entwickler stehen in [`DOCS.md`](myhome_scs_mqtt/DOCS.md).
 
 ## Entwicklung
 
@@ -51,9 +58,15 @@ python3 -m venv .venv
 
 Die Tests brauchen weder Gateway noch Broker: `tests/fake_gateway.py` und `tests/fake_broker.py` laufen auf `127.0.0.1`.
 
+Geändert wird immer nur `myhome_scs_mqtt/`. Der Ordner `myhome_scs_second_instance/` ist eine Kopie davon, weil Home Assistant jede App aus ihrem eigenen Ordner baut. Nach einer Änderung schreibt ihn dieser Befehl neu, und ein Test schlägt an, solange beide nicht übereinstimmen:
+
+```bash
+.venv/bin/python -m tests.second_instance
+```
+
 Bei jedem Push und bei jedem Pull Request baut GitHub das Image für beide Architekturen und führt alle Tests darin aus.
 
-Jede Nacht prüft GitHub außerdem gegen Home Assistant `stable`, `beta` und `dev`: Jede Discovery-Nachricht geht durch den echten Code von Home Assistant, und ein Gesamttest lässt das Add-on mit echtem Home Assistant und Mosquitto laufen (`tests/contract`, `tests/e2e`). Die Ampel für Home Assistant liegt in `testgeraet/`.
+Jede Nacht prüft GitHub außerdem gegen Home Assistant `stable`, `beta` und `dev`: Jede Discovery-Nachricht geht durch den echten Code von Home Assistant, und ein Gesamttest lässt beide Apps mit echtem Home Assistant und Mosquitto laufen (`tests/contract`, `tests/e2e`). Die Ampel für Home Assistant liegt in `testgeraet/`.
 
 Verweise auf `berichte/` und `WISSEN.md` im Code zeigen auf interne Unterlagen, die nicht in diesem Repository liegen.
 

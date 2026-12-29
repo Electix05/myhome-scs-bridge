@@ -26,7 +26,9 @@ OpenWebNet-Gateway im Netzwerk und ein Gerät mit `amd64` oder `aarch64`.
 2. `https://github.com/Electix05/myhome-scs-bridge` eintragen – genau so, ohne `/`
    am Ende – und **Hinzufügen**.
 3. Im Store erscheint der Bereich **MyHome SCS Bridge** mit dem Add-on. Falls
-   nicht: Menü ⋮ → **Nach Updates suchen**.
+   nicht: Menü ⋮ → **Nach Updates suchen**. Die zweite App darin, **MyHome SCS
+   Bridge Second Instance**, braucht nur, wer eine zweite Anlage anbindet
+   (Kapitel 6).
 4. **Installieren.** Das Add-on wird auf dem Gerät gebaut. Dafür braucht Home
    Assistant Internet: Es lädt das Basis-Image
    `ghcr.io/home-assistant/base:3.22` und die fertigen Python-Pakete
@@ -43,6 +45,10 @@ Bleibt `gateway_host` leer, beendet sich das Add-on sofort mit
 Neue Versionen zeigt Home Assistant danach selbst als Update an. Intern heißt das
 Add-on `474ea02f_myhome_scs_bridge`; seine Gerätedatei liegt auf dem Host in
 `/addon_configs/474ea02f_myhome_scs_bridge/`.
+
+**Ordnernamen in neueren Versionen:** *Terminal & SSH* und *Samba share* nennen
+`/addon_configs` jetzt `/app_configs` und `/addons` jetzt `/local_apps`. Es sind
+dieselben Ordner; dieses Handbuch verwendet die alten Namen.
 
 ### 1.2 Beim ersten Start
 
@@ -478,70 +484,50 @@ Gerätedatei entsteht `scan_result.yaml` als fertige Vorlage. Taster findet ein
 Scan nicht – sie melden sich erst beim Drücken; Szenario-Module müssen von Hand
 eingetragen werden (Kapitel 1.2).
 
-## 6. Zweite Anlage: Add-on mehrfach installieren
+## 6. Zweite Anlage: Second Instance
 
-Ein Home Assistant kann das Add-on **mehrfach** betreiben – eine Instanz je
-MyHome-Anlage, also je Gateway. Aus dem Repository lässt sich das Add-on nur
-einmal installieren; für eine zweite Instanz braucht es vorerst eine **lokale
-Kopie des Ordners mit eigenem Slug** (Kapitel 1.3).
+Ein Home Assistant kann mehrere MyHome-Anlagen anbinden – mit einer App je Anlage,
+also je Gateway. Aus einem Repository installiert Home Assistant eine App aber nur
+einmal. Für die zweite Anlage steht deshalb im selben Repository noch eine App bereit:
+**MyHome SCS Bridge Second Instance**. Sie ist dasselbe Programm mit eigenem Namen,
+eigenen Kennungen und eigenen Updates.
 
-**Warum es ohne eigene Kennungen nicht geht:** Zwei Instanzen würden sich sonst
-mit **derselben MQTT-Client-ID** am Broker anmelden (der Broker trennt dann
-abwechselnd beide – eine Endlosschleife), für dieselbe Bus-Adresse **dieselbe
-`unique_id`** erzeugen (ein Licht „12" in Haus 1 und in Haus 2 wären für Home
-Assistant ein Gerät) und beim Aufräumen die Discovery-Nachrichten der anderen
-löschen. Deshalb müssen `instance_id`, `mqtt_base_topic` und `devices_file` je
-Instanz **unterschiedlich** sein.
+**Lief die zweite Anlage bisher über eine lokale Kopie?** Dann vor dem ersten Start das
+Kapitel 3 in der
+[Dokumentation der Second Instance](https://github.com/Electix05/myhome-scs-bridge/blob/main/myhome_scs_second_instance/DOCS.md)
+lesen. Damit bleiben Geräte, Namen und Verlauf erhalten.
 
-### 6.1 Zweiten Add-on-Ordner anlegen
+### 6.1 Einrichten
 
-Im Terminal (Add-on *Terminal & SSH*):
+1. Im App-Store unter **MyHome SCS Bridge** die App **MyHome SCS Bridge Second
+   Instance** installieren. Fehlt sie: Menü ⋮ → **Nach Updates suchen**.
+2. Im Tab **Konfiguration** `gateway_host` und `gateway_password` der **zweiten**
+   Anlage eintragen. Empfehlenswert ist auch `name_prefix`, z. B. `Haus 2`: Dann heißen
+   die Geräte in Home Assistant „Haus 2 Küche“ statt „Küche“, und die Diagnose-Geräte
+   der beiden Apps sind zu unterscheiden.
+3. Speichern und starten.
 
-```bash
-cp -r /addons/myhome_scs_bridge /addons/myhome_scs_bridge_2
-```
+An der ersten App ändert sich dabei nichts.
 
-In `/addons/myhome_scs_bridge_2/config.yaml` drei Zeilen ändern – der Slug muss
-sich unterscheiden, sonst sieht der Supervisor nur ein Add-on:
+### 6.2 Was die beiden Apps auseinanderhält
 
-```yaml
-name: MyHome SCS Bridge Haus 2
-slug: myhome_scs_bridge_2
-panel_title: MyHome SCS Bridge Haus 2
-```
+Drei Optionen müssen sich **zwingend** unterscheiden. In der Second Instance sind sie
+schon passend eingestellt:
 
-Dann *Einstellungen → Add-ons → Add-on-Store* → Menü ⋮ → **Nach Updates
-suchen**. Unter **Lokale Add-ons** steht nun zusätzlich *MyHome SCS Bridge
-Haus 2*; installieren und starten wie in Kapitel 1.3.
-
-Bei jedem Update sind es zwei Ordner: neues Archiv entpacken, danach erneut
-`cp -r` und die drei Zeilen in der Kopie wieder anpassen. (Die Kopie liegt in
-`/addons`; der Supervisor baut sie als eigenes Add-on.)
-
-### 6.2 Optionen der zweiten Instanz
-
-Diese Optionen müssen sich **zwingend** von der ersten Instanz unterscheiden:
-
-| Option | erste Instanz | zweite Instanz |
+| Option | erste App | Second Instance |
 |---|---|---|
-| `instance_id` | `scs_bridge` | `scs_bridge_2` (oder `haus2`) |
-| `mqtt_base_topic` | `scs_bridge` | `scs_bridge_2` |
-| `devices_file` | `/config/devices.yaml` | `/config/devices_haus2.yaml` |
+| `instance_id` | `scs_bridge` | `scs_second_instance` |
+| `mqtt_base_topic` | `scs_bridge` | `scs_second_instance` |
+| `devices_file` | `/config/devices.yaml` | `/config/devices_second_instance.yaml` |
 
-Dazu, wie bei jeder Installation: `gateway_host` und `gateway_password` der
-**zweiten** Anlage. Optional `name_prefix`, z. B. `Haus 2` – dann heißen die
-Geräte in Home Assistant „Haus 2 Küche" statt „Küche", und auch das
-Diagnose-Gerät des Add-ons ist unterscheidbar.
+**Warum es ohne eigene Kennungen nicht geht:** Zwei Instanzen würden für dieselbe
+Bus-Adresse **dieselbe `unique_id`** erzeugen (ein Licht „12“ in Haus 1 und in Haus 2
+wären für Home Assistant ein Gerät) und beim Aufräumen die Discovery-Nachrichten der
+anderen löschen.
 
-`devices_file` zeigt auf den Ordner **dieser** Instanz: `/config` im Add-on ist
-auf dem Host `/addon_configs/local_myhome_scs_bridge_2/`. Jede Instanz hat
-also ohnehin ihr eigenes `/config` – ein eigener **Dateiname** ist trotzdem
-sinnvoll, damit beim Kopieren von Hand nichts durcheinandergeht.
-
-Lässt man `instance_id` auf dem Standard und ändert nur das Basis-Topic (oder
-umgekehrt), steht beim Start eine Warnung im Protokoll
-(`This looks like a half-converted second instance …`). Wer nur **eine** Instanz
-betreibt, kann sie ignorieren.
+Ist nur ein Teil der drei Optionen umgestellt, steht beim Start eine Warnung im
+Protokoll (`This looks like a half-converted second instance …`). Wer nur **eine**
+Instanz betreibt, kann sie ignorieren.
 
 ### 6.3 Was dabei zu bedenken ist
 
@@ -553,10 +539,35 @@ betreibt, kann sie ignorieren.
   mit eigener Client-ID (`instance_id` + Rechnername).
 - **Die `instance_id` nachträglich zu ändern kostet die Historie.** Sie steckt
   in jeder `unique_id`; nach einer Änderung legt Home Assistant alle Entities
-  neu an, die alten bleiben als „nicht verfügbar" zurück. Für die erste,
+  neu an, die alten bleiben als „nicht verfügbar“ zurück. Für die erste,
   bestehende Instanz deshalb `scs_bridge` **so lassen**.
-- **Beide Instanzen aufräumen nur im eigenen Zweig:** `scs_bridge/…` bzw.
-  `scs_bridge_2/…` und `homeassistant/+/<instance_id>/+/config`.
+- **Beide Instanzen räumen nur im eigenen Zweig auf:** `<mqtt_base_topic>/…` und
+  `homeassistant/+/<instance_id>/+/config`.
+
+### 6.4 Dritte Anlage: lokale Kopie
+
+Für jede weitere Anlage braucht es eine **lokale Kopie** des Add-on-Ordners mit eigenem
+Slug. Von GitHub bekommt sie keine Updates.
+
+Den Ordner `myhome_scs_mqtt` wie in Kapitel 1.3 beschrieben auf das Gerät bringen, aber
+unter einem eigenen Namen, z. B. `/addons/myhome_scs_bridge_3` (im Befehl dort
+`--prefix=myhome_scs_bridge_3/`). In der `config.yaml`
+darin drei Zeilen ändern – am Slug erkennt der Supervisor, dass es ein anderes Add-on
+ist:
+
+```yaml
+name: MyHome SCS Bridge Haus 3
+slug: myhome_scs_bridge_3
+panel_title: MyHome SCS Bridge Haus 3
+```
+
+Danach im Store Menü ⋮ → **Nach Updates suchen**. Unter **Lokale Add-ons** steht nun
+*MyHome SCS Bridge Haus 3*. **Vor dem ersten Start** die drei Optionen aus Kapitel 6.2
+auf eigene Werte setzen, z. B. `scs_haus3`, `scs_haus3` und `/config/devices_haus3.yaml`.
+Sie sind ausgeblendet; der Schalter für ungenutzte optionale Optionen blendet sie ein
+(Kapitel 2).
+
+Bei jedem Update den Ordner neu anlegen und die drei Zeilen wieder anpassen.
 
 ## 7. Diagnose-Werkzeug ohne Home Assistant
 

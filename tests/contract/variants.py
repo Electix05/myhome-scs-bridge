@@ -18,7 +18,7 @@ PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__
 sys.path.insert(0, PROJECT_DIR)
 
 from myhome_scs_mqtt.app.bridge.registry import FACTORIES, Registry  # noqa: E402
-from myhome_scs_mqtt.app.devices.base import Context  # noqa: E402
+from myhome_scs_mqtt.app.devices.base import BRIDGE_ID, Context  # noqa: E402
 from myhome_scs_mqtt.app.devices.sensors import BridgeStatus  # noqa: E402
 from myhome_scs_mqtt.app.own import messages as msg  # noqa: E402
 
@@ -57,15 +57,17 @@ TEACH_FRAMES = ("*#4*2*60*54##",)
 
 
 def build_registry(gateway_host: str = "192.0.2.10",
-                   teach_frames: tuple[str, ...] = TEACH_FRAMES) -> Registry:
+                   teach_frames: tuple[str, ...] = TEACH_FRAMES,
+                   instance_id: str = BRIDGE_ID, base_topic: str = BASE_TOPIC) -> Registry:
     """The registry the bridge would build from DEVICES, after hearing ``teach_frames``."""
     context = Context(
-        base_topic=BASE_TOPIC,
+        base_topic=base_topic,
         discovery_prefix=DISCOVERY_PREFIX,
-        availability_topic=f"{BASE_TOPIC}/bridge/availability",
+        availability_topic=f"{base_topic}/bridge/availability",
         publish=lambda *_args, **_kwargs: None,
         send=lambda _frame: None,
-        bridge_availability=f"{BASE_TOPIC}/bridge/lwt",
+        bridge_id=instance_id,
+        bridge_availability=f"{base_topic}/bridge/lwt",
     )
     registry = Registry(context)
     registry.register(BridgeStatus(context, {"where": gateway_host,
@@ -79,10 +81,11 @@ def build_registry(gateway_host: str = "192.0.2.10",
 
 
 def announced(gateway_host: str = "192.0.2.10",
-              teach_frames: tuple[str, ...] = TEACH_FRAMES) -> list[tuple[str, str, dict[str, Any]]]:
+              teach_frames: tuple[str, ...] = TEACH_FRAMES, instance_id: str = BRIDGE_ID,
+              base_topic: str = BASE_TOPIC) -> list[tuple[str, str, dict[str, Any]]]:
     """Every discovery message: (component, object id, payload)."""
     messages = []
-    for entity in build_registry(gateway_host, teach_frames).entities:
+    for entity in build_registry(gateway_host, teach_frames, instance_id, base_topic).entities:
         messages.extend(entity.discovery())
     return messages
 
